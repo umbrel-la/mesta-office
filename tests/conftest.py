@@ -3,6 +3,7 @@ import socket
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -14,6 +15,15 @@ ROOT = Path(__file__).resolve().parents[1]
 BOOKING = ROOT / "booking-api"
 TEST_DB = "mesta_integration_test"
 TEST_DAY = "2099-05-18"
+
+
+def freeze_clock(monkeypatch, module, instant):
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(module, "datetime", FixedClock)
 
 
 def test_url() -> str:

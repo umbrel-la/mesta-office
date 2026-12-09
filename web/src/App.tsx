@@ -1,7 +1,7 @@
 import { ArrowUpRight, CalendarCheck, CalendarDays, Check, CircleAlert, Clock3, DoorOpen, LayoutGrid, LoaderCircle,
   MapPin, MousePointer2, RefreshCw, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, ApiError, formatDay, slotKey, todayInMoscow, type Booking, type Floor,
+import { api, ApiError, formatDay, slotKey, startsInPast, todayInMoscow, type Booking, type Floor,
   type Proposal, type Resource, type Slot } from './api'
 import { Chat } from './Chat'
 import { FloorPlan, Legend } from './FloorPlan'
@@ -10,6 +10,13 @@ type Selected = { proposal: Proposal; key: string; via: 'plan' | 'chat' }
 type PlanState = { key: string; revision: number; resources: Resource[]; error: boolean }
 type Notice = { type: 'success' | 'error'; text: string; inChat?: boolean }
 const chatOfferKey = 'mesta.chat.offer.v1'
+const pastMessage = 'Начало интервала уже прошло. Выберите будущее время по Москве.'
+
+function initialSlot(now: number): Slot {
+  const slot = { floor_id: 1, date: todayInMoscow(new Date(now)), start: '10:00', end: '11:00' }
+  if (startsInPast(slot, now)) slot.date = todayInMoscow(new Date(now + 86_400_000))
+  return slot
+}
 
 function readChatOffer(): Selected | null {
   try {
@@ -26,7 +33,8 @@ function sameProposal(first: Proposal, second: Proposal) {
 
 export function App() {
   const [view, setView] = useState<'plan' | 'bookings'>('plan')
-  const [slot, setSlot] = useState<Slot>(() => ({ floor_id: 1, date: todayInMoscow(), start: '10:00', end: '11:00' }))
+  const [now, setNow] = useState(Date.now)
+  const [slot, setSlot] = useState(() => initialSlot(now))
   const [floors, setFloors] = useState<Floor[]>([])
   const [boot, setBoot] = useState<'loading' | 'ready' | 'error'>('loading')
   const [bootAttempt, setBootAttempt] = useState(0)
@@ -37,6 +45,7 @@ export function App() {
   const [bookings, setBookings] = useState<Booking[]>([])
   const [bookingsState, setBookingsState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [notice, setNotice] = useState<Notice | null>(null)
+  const [retryKey, setRetryKey] = useState<string | null>(null)
   const [mutation, setMutation] = useState<string | null>(null)
   const [cancellation, setCancellation] = useState<Booking | null>(null)
   const [cancelError, setCancelError] = useState(false)
@@ -49,6 +58,9 @@ export function App() {
 
   const planKey = slotKey(slot)
   const valid = Boolean(slot.date && slot.start && slot.end && slot.start < slot.end)
+  const today = todayInMoscow(new Date(now))
+  const past = valid && startsInPast(slot, now)
+  const quietDeskDay = startsInPast({ date: today, start: '10:00' }, now) ? 'завтра' : 'сегодня'
   const currentPlan = plan?.key === planKey && plan.revision === revision ? plan : null
   const loading = boot === 'loading' || (boot === 'ready' && valid && !currentPlan)
   const resources = valid && plan?.key === planKey ? plan.resources : []
@@ -58,6 +70,11 @@ export function App() {
     : undefined
   const availableChoice = chosen?.status === 'free' ? chosen : undefined
   const activeCount = bookings.filter(booking => booking.status === 'active').length
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   useEffect(() => {
     const dialog = cancelDialog.current
@@ -144,6 +161,10 @@ export function App() {
 
   function select(resource: Resource) {
     if (!currentPlan || activeMutation.current || selected?.proposal.resource_id === resource.id) return
+    if (startsInPast(slot)) {
+      setNow(Date.now())
+      return
+    }
     scrollToSelection.current = true
     setNotice(null)
     const proposal = { ...slot, resource_id: resource.id }
@@ -177,6 +198,11 @@ export function App() {
     const target = inChat ? chatOffer : selected
     if (!target || (!inChat && !availableChoice) || activeMutation.current) return
     const { proposal, key } = target
+    if (startsInPast(proposal) && key !== retryKey) {
+      setNow(Date.now())
+      setNotice({ type: 'error', inChat, text: pastMessage })
+      return
+    }
     function clearConfirmedChoice() {
       setSelected(current => current && sameProposal(current.proposal, proposal) ? null : current)
       setChatOffer(current => current && sameProposal(current.proposal, proposal) ? null : current)
@@ -186,6 +212,7 @@ export function App() {
     setNotice(null)
     try {
       const booking = await api.confirm(proposal, key)
+      setRetryKey(null)
       setNotice({ type: 'success', inChat, text: booking.status === 'cancelled'
         ? 'Это подтверждение относится к отменённой брони. Выберите место снова.'
         : `Бронь подтверждена: ${booking.name}, ${formatDay(booking.date)}, ${booking.start}–${booking.end}.` })
@@ -194,12 +221,18 @@ export function App() {
       void loadBookings()
     } catch (error) {
       if (error instanceof ApiError && error.detail === 'resource_taken') {
+        setRetryKey(null)
         setNotice({ type: 'error', inChat, text: inChat
           ? 'Это место только что заняли. Попросите помощника подобрать другое.'
           : 'Это место только что заняли. Выберите другое после обновления плана.' })
         clearConfirmedChoice()
         refreshPlan()
+      } else if (error instanceof ApiError && error.detail === 'booking_in_past') {
+        setRetryKey(null)
+        setNow(Date.now())
+        setNotice({ type: 'error', inChat, text: pastMessage })
       } else {
+        setRetryKey(key)
         setNotice({ type: 'error', inChat, text: inChat
           ? 'Не удалось подтвердить бронь. Нажмите «Забронировать» ещё раз.'
           : 'Не удалось подтвердить бронь. Можно повторить тот же запрос.' })
@@ -276,12 +309,13 @@ export function App() {
                       title={floor.name} aria-pressed={slot.floor_id === floor.id}>{floor.id} этаж</button>)}
                 </div>
               </fieldset>
-              <label className="date-field">Дата<input type="date" value={slot.date} disabled={Boolean(mutation)} onChange={event => updateSlot({ date: event.target.value })} /></label>
+              <label className="date-field">Дата<input type="date" min={today} value={slot.date} disabled={Boolean(mutation)} onChange={event => updateSlot({ date: event.target.value })} /></label>
               <label>Начало<input type="time" value={slot.start} disabled={Boolean(mutation)} onChange={event => updateSlot({ start: event.target.value })} /></label>
               <label>Конец<input type="time" value={slot.end} disabled={Boolean(mutation)} onChange={event => updateSlot({ end: event.target.value })} /></label>
             </div>
             <div className="map-area" aria-busy={loading}>
-              <FloorPlan key={slot.floor_id} floor={slot.floor_id} resources={resources} selected={availableChoice?.id} onSelect={select} />
+              <FloorPlan key={slot.floor_id} floor={slot.floor_id} resources={resources} selected={availableChoice?.id}
+                readOnly={past} onSelect={select} />
               {loading && <div className="map-overlay" role="status"><LoaderCircle className="spin" size={19} /> Проверяем доступность…</div>}
               {(boot === 'error' || currentPlan?.error) && <div className="map-overlay" role="alert">
                 <CircleAlert size={19} /> Не удалось загрузить доступность
@@ -289,10 +323,11 @@ export function App() {
               </div>}
               {!valid && <div className="map-overlay" role="status">Выберите дату и время: окончание должно быть позже начала.</div>}
             </div>
-            {currentPlan && !currentPlan.error && free.length === 0 && <p className="empty-plan" role="status">
+            {past && <p className="empty-plan" role="status">{pastMessage}</p>}
+            {!past && currentPlan && !currentPlan.error && free.length === 0 && <p className="empty-plan" role="status">
               {resources.length ? 'На этот интервал все места заняты. Попробуйте другое время или этаж.' : 'На этом этаже пока нет ресурсов.'}
             </p>}
-            <div className="plan-footer"><Legend /><span>Нажмите на свободное место</span></div>
+            <div className="plan-footer"><Legend />{!past && <span>Нажмите на свободное место</span>}</div>
           </section>
         </div>
 
@@ -330,7 +365,8 @@ export function App() {
               {selected.via === 'chat' && <span className="proposal-tag">Предложение помощника</span>}
               <dl><div><dt><CalendarDays size={15} /> Дата</dt><dd>{formatDay(selected.proposal.date)}</dd></div>
                 <div><dt><Clock3 size={15} /> Время</dt><dd>{selected.proposal.start}–{selected.proposal.end} МСК</dd></div></dl>
-              <button className="primary booking-action" type="button" disabled={Boolean(mutation)} onClick={() => void confirm()}>
+              <button className="primary booking-action" type="button"
+                disabled={Boolean(mutation) || (past && selected.key !== retryKey)} onClick={() => void confirm()}>
                 {mutation === 'confirm' ? <><LoaderCircle size={16} className="spin" /> Сохраняем бронь…</> : <><CalendarCheck size={16} /> Забронировать</>}
               </button>
             </div> : <div className="selection-empty">
@@ -340,9 +376,10 @@ export function App() {
                 : 'Выберите свободное место на плане, чтобы увидеть детали.'}</p>
             </div>}
           </section>
-          <Chat floor={slot.floor_id} busy={Boolean(mutation)} confirming={mutation === 'confirm-chat'}
+          <Chat floor={slot.floor_id} busy={Boolean(mutation)} confirming={mutation === 'confirm-chat'} quietDeskDay={quietDeskDay}
             offer={chatOffer ? { proposal: chatOffer.proposal,
               name: resources.find(resource => resource.id === chatOffer.proposal.resource_id)?.name,
+              expired: startsInPast(chatOffer.proposal, now) && chatOffer.key !== retryKey,
             } : undefined}
             notice={notice?.inChat ? notice : undefined} onSearch={startChatSearch} onProposal={showProposal}
             onConfirm={() => void confirm(true)} />

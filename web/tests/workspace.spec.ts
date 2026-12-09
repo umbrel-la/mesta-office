@@ -210,6 +210,26 @@ test('на телефоне чат подтверждает своё предл�
   expect(await myBookings(page)).toEqual([expect.objectContaining({ resource_id: 'R-06', start: '14:00', end: '15:00' })])
 })
 
+test('прошедшее время недоступно для брони на плане и в предложении чата', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2098-12-10T12:00:00+03:00'))
+  await page.addInitScript(() => sessionStorage.setItem('mesta.chat.offer.v1', JSON.stringify({
+    proposal: { floor_id: 1, date: '2098-12-10', start: '10:00', end: '11:00', resource_id: 'A-08' },
+    key: 'past-offer', via: 'chat',
+  })))
+  await openPlan(page)
+  await expect(page.getByLabel('Дата', { exact: true })).toHaveValue('2098-12-11')
+  await page.getByLabel('Дата', { exact: true }).fill('2098-12-10')
+  await expect(page.getByRole('region', { name: 'План офиса' })).toContainText('Начало интервала уже прошло')
+  await expect(page.getByRole('button', { name: 'Стол A-08, Свободно' })).toBeDisabled()
+  const offer = page.getByRole('region', { name: 'Предложение для бронирования' })
+  await expect(offer.getByRole('button', { name: 'Забронировать' })).toBeDisabled()
+  await page.getByLabel('Конец', { exact: true }).fill('14:00')
+  await page.getByLabel('Начало', { exact: true }).fill('13:00')
+  await page.getByRole('button', { name: 'Стол A-08, Свободно' }).click()
+  await expect(page.getByRole('region', { name: 'Выбранное место' }).getByRole('button', { name: 'Забронировать' })).toBeEnabled()
+  expect(await myBookings(page)).toHaveLength(0)
+})
+
 test('реальный OpenRouter и MCP подбирают переговорную, пользователь её подтверждает', async ({ page }) => {
   test.skip(process.env.E2E_LIVE_AI !== '1', 'Требуются настроенные OpenRouter и MCP')
   await openPlan(page)

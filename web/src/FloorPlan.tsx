@@ -38,8 +38,8 @@ function Architecture({ floor }: { floor: number }) {
   </g>
 }
 
-export function FloorPlan({ floor, resources, selected, onSelect }: {
-  floor: number; resources: Resource[]; selected?: string; onSelect: (resource: Resource) => void
+export function FloorPlan({ floor, resources, selected, readOnly, onSelect }: {
+  floor: number; resources: Resource[]; selected?: string; readOnly: boolean; onSelect: (resource: Resource) => void
 }) {
   const [zoom, setZoom] = useState(100)
   return <div className="plan-stage">
@@ -48,7 +48,7 @@ export function FloorPlan({ floor, resources, selected, onSelect }: {
         <Architecture floor={floor} />
         {resources.map(resource => {
           const { x, y, width, height, name, id, status, kind, capacity } = resource
-          const available = status === 'free'
+          const available = status === 'free' && !readOnly
           const active = selected === id
           return <g key={id} transform={`translate(${x} ${y})`}
             className={`plan-resource ${active ? 'selected' : status}`}

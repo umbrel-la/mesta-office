@@ -1,11 +1,12 @@
 import asyncio
 import importlib.util
 import json
+from datetime import datetime
 
 import httpx
 import pytest
 
-from conftest import ROOT, TEST_DAY
+from conftest import ROOT, TEST_DAY, freeze_clock
 from test_booking import active_count, confirm
 
 spec = importlib.util.spec_from_file_location("mesta_chat", ROOT / "chat-api" / "app.py")
@@ -320,6 +321,7 @@ def test_open_zone_switches_from_group_to_single_desk(chat_env, monkeypatch, gue
 
 @pytest.mark.parametrize("ask_date_first", [False, True])
 def test_today_takes_priority_over_previous_room_date(chat_env, monkeypatch, ask_date_first):
+    freeze_clock(monkeypatch, chat, datetime.fromisoformat(f"{TEST_DAY}T12:00:00+03:00"))
     today = chat.datetime.now(chat.MOSCOW).date()
     tomorrow = (today + chat.timedelta(days=1)).isoformat()
     message = "заронируй на сегодня с 21 до 23 на 8 мест"
@@ -366,6 +368,28 @@ def test_today_takes_priority_over_previous_room_date(chat_env, monkeypatch, ask
 def test_relative_date_hint_leaves_negation_and_alternatives_to_model(message):
     today = chat.datetime.now(chat.MOSCOW).date()
     assert chat.explicit_relative_date(message, today) is None
+
+
+def test_chat_rejects_started_slot_before_availability(chat_env, monkeypatch):
+    freeze_clock(monkeypatch, chat, datetime.fromisoformat(f"{TEST_DAY}T10:15:00+03:00"))
+
+    async def interpret(*args, **kwargs):
+        return {"tool_calls": [{"id": "lookup", "type": "function", "function": {
+            "name": "find_availability", "arguments": json.dumps({
+                "floor_id": 1, "date": TEST_DAY, "start": "10:00", "end": "11:00", "kind": "desk",
+                "zone": "Тихая зона", "date_source": "на сегодня", "start_source": "с 10", "end_source": "до 11",
+            }),
+        }}]}
+
+    async def no_lookup(*args):
+        pytest.fail("Past intervals should not reach MCP")
+
+    monkeypatch.setattr(chat, "completion", interpret)
+    monkeypatch.setattr(chat, "live_availability", no_lookup)
+    response = ask("забронируй на сегодня с 10 до 11 стол в тихой зоне")
+    assert response.status_code == 200
+    assert response.json()["proposal"] is None
+    assert "уже прошло" in response.json()["message"]
 
 
 def test_changes_date_below_room_offer_without_reasking_type(chat_env, monkeypatch, guests):

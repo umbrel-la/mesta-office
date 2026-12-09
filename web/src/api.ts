@@ -51,12 +51,16 @@ export const api = {
 
 const moscow = 'Europe/Moscow'
 
-export function todayInMoscow() {
+export function todayInMoscow(at = new Date()) {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: moscow, year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts()
+  }).formatToParts(at)
   const get = (type: string) => parts.find(part => part.type === type)?.value ?? ''
   return `${get('year')}-${get('month')}-${get('day')}`
+}
+
+export function startsInPast(slot: Pick<Slot, 'date' | 'start'>, now = Date.now()) {
+  return Date.parse(`${slot.date}T${slot.start}:00+03:00`) < now
 }
 
 export function formatDay(day: string) {

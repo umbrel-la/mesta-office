@@ -11,7 +11,8 @@ type ChatProps = {
   floor: number
   busy: boolean
   confirming: boolean
-  offer?: { proposal: Proposal; name?: string }
+  quietDeskDay: 'сегодня' | 'завтра'
+  offer?: { proposal: Proposal; name?: string; expired: boolean }
   notice?: { type: 'success' | 'error'; text: string }
   onSearch: () => void
   onProposal: (proposal: Proposal) => void
@@ -28,7 +29,7 @@ function readSession(): Session {
   return { messages: [], searchContext: null }
 }
 
-export function Chat({ floor, busy, confirming, offer, notice, onSearch, onProposal, onConfirm }: ChatProps) {
+export function Chat({ floor, busy, confirming, quietDeskDay, offer, notice, onSearch, onProposal, onConfirm }: ChatProps) {
   const [session, setSession] = useState(readSession)
   const { messages, searchContext } = session
   const [draft, setDraft] = useState('')
@@ -102,20 +103,21 @@ export function Chat({ floor, busy, confirming, offer, notice, onSearch, onPropo
       </div>
       {!messages.length && <div className="suggestion-chips">
         <button type="button" disabled={busy || pending} onClick={() => void send('Найди переговорную завтра с 14:00 до 15:00')}>Переговорная завтра ↗</button>
-        <button type="button" disabled={busy || pending} onClick={() => void send('Найди тихий стол сегодня с 10:00 до 11:00')}>Стол в тихой зоне ↗</button>
+        <button type="button" disabled={busy || pending} onClick={() => void send(`Найди тихий стол ${quietDeskDay} с 10:00 до 11:00`)}>Стол в тихой зоне ↗</button>
       </div>}
       {offer && <section className="chat-offer" aria-label="Предложение для бронирования" ref={offerCard}>
         <div className="chat-offer-details">
           <h3>{offer.name ?? `Место ${offer.proposal.resource_id}`}</h3>
           <p>{formatDay(offer.proposal.date)} · {offer.proposal.start}–{offer.proposal.end} МСК · {offer.proposal.floor_id} этаж</p>
         </div>
-        <button type="button" className="primary booking-action" disabled={busy || pending}
+        {offer.expired && <p role="status">Начало интервала уже прошло. Попросите помощника подобрать другое время.</p>}
+        <button type="button" className="primary booking-action" disabled={busy || pending || offer.expired}
           onClick={() => { setConfirmationHint(false); onConfirm() }}>
           {confirming ? <><LoaderCircle size={16} className="spin" /> Сохраняем бронь…</> : <><CalendarCheck size={16} /> Забронировать</>}
         </button>
       </section>}
       {notice && <p className={`notice ${notice.type} chat-notice`} role={notice.type === 'error' ? 'alert' : 'status'}>{notice.text}</p>}
-      {confirmationHint && <p className="chat-hint" role="status">{offer
+      {confirmationHint && <p className="chat-hint" role="status">{offer && !offer.expired
         ? 'Нажмите «Забронировать» под предложением.'
         : 'Для подтверждения нужно свободное место. Попросите помощника подобрать вариант.'}</p>}
       <form className="chat-form" onSubmit={event => { event.preventDefault(); void send(draft) }}>

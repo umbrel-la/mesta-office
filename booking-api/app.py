@@ -2,6 +2,7 @@ import hmac
 import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -14,7 +15,7 @@ from mcp.types import ToolAnnotations
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 
-from contracts import Availability, Confirmation, FreeResource, Search, booking_json
+from contracts import Availability, Confirmation, FreeResource, MOSCOW, Search, booking_json
 from storage import DatabaseNotConfigured, availability, make_engine
 
 COOKIE = "mesta_guest"
@@ -142,6 +143,8 @@ def write_confirmation(params):
                     params["resource"], params["start"], params["end"]):
                 raise HTTPException(409, "confirmation_key_reused")
             return booking_json(previous), 200
+        if params["start"] < datetime.now(MOSCOW):
+            raise HTTPException(422, "booking_in_past")
         connection.execute(text("""
             INSERT INTO deskbook.bookings
                 (id, owner_id, confirmation_key, resource_id, starts_at, ends_at)

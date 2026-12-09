@@ -1,14 +1,16 @@
 import importlib
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from threading import Barrier
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import HTTPException, Response
 from psycopg.errors import DeadlockDetected
 from sqlalchemy.exc import OperationalError
 
-from conftest import BOOKING, TEST_DAY
+from conftest import BOOKING, TEST_DAY, freeze_clock
 
 
 def confirm(client, resource="A-01", start="10:00", end="11:00", key=None, date=TEST_DAY):
@@ -58,6 +60,38 @@ def test_create_and_reject_invalid_without_write(guests, db):
     stored = db.execute("""SELECT starts_at AT TIME ZONE 'UTC', ends_at AT TIME ZONE 'UTC'
         FROM deskbook.bookings WHERE id = %s""", (result.json()["id"],)).fetchone()
     assert tuple(value.strftime("%H:%M") for value in stored) == ("07:00", "08:00")
+    assert active_count(db) == 1
+
+
+def test_rejects_yesterday_and_today_started_interval(guests):
+    guest, _ = guests
+    now = datetime.now(ZoneInfo("Europe/Moscow"))
+    yesterday = (now.date() - timedelta(days=1)).isoformat()
+    for day, start, end in ((yesterday, "10:00", "11:00"), (now.date().isoformat(), "00:00", "23:59")):
+        result = confirm(guest, date=day, start=start, end=end)
+        assert result.status_code == 422 and result.json()["detail"] == "booking_in_past"
+    assert guest.get("/bookings").json() == []
+
+
+def test_replay_of_existing_booking_after_start(monkeypatch, db_url, guests, db):
+    guest, _ = guests
+    key = uuid4()
+    first = confirm(guest, key=key)
+    assert first.status_code == 201
+    booking_id = first.json()["id"]
+    owner = db.execute("SELECT owner_id FROM deskbook.bookings WHERE id = %s", (booking_id,)).fetchone()[0]
+    monkeypatch.syspath_prepend(str(BOOKING))
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    booking = importlib.import_module("app")
+    monkeypatch.setattr(booking, "require_guest", lambda _: owner)
+    freeze_clock(monkeypatch, booking, datetime.fromisoformat(f"{TEST_DAY}T10:01:00+03:00"))
+    selection = booking.Confirmation(resource_id="A-01", date=TEST_DAY, start="10:00", end="11:00")
+    response = Response()
+    repeated = booking.confirm(None, response, selection, key)
+    assert response.status_code == 200 and str(repeated["id"]) == booking_id
+    with pytest.raises(HTTPException) as past:
+        booking.confirm(None, Response(), selection, uuid4())
+    assert (past.value.status_code, past.value.detail) == (422, "booking_in_past")
     assert active_count(db) == 1
 
 

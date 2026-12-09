@@ -374,7 +374,7 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
         zone = search_context.zone
         query = Lookup.model_validate(search_context.model_dump(exclude={"zone", "min_capacity"}))
         try:
-            date.fromisoformat(query.date)
+            starts_at = datetime.fromisoformat(f"{query.date}T{query.start}").replace(tzinfo=MOSCOW)
         except ValueError:
             return ChatReply(message=CLARIFY["date"], search_context=previous)
         if query.start >= query.end:
@@ -383,6 +383,9 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
         if missing:
             context = remember_request(grounded[index], previous, user_messages)
             return ChatReply(message=CLARIFY[missing], search_context=context)
+        if starts_at < datetime.now(MOSCOW):
+            return ChatReply(message="Начало этого интервала уже прошло. Укажите будущее время по Москве.",
+                             search_context=search_context)
         tool_call_id = call["id"]
         progress.stage = "mcp"
         available = await live_availability(query)
