@@ -11,7 +11,8 @@ export type Booking = Slot & {
 }
 export type Proposal = Slot & { resource_id: string }
 export type Message = { role: 'user' | 'assistant'; content: string }
-export type ChatReply = { message: string; proposal: Proposal | null }
+export type SearchContext = Slot & { kind: Kind; zone: string | null }
+export type ChatReply = { message: string; proposal: Proposal | null; search_context?: SearchContext | null }
 
 export class ApiError extends Error {
   constructor(public status: number, public detail?: string) {
@@ -41,9 +42,9 @@ export const api = {
     body: JSON.stringify(selection),
   }),
   cancel: (id: string) => request<void>(`booking/bookings/${id}`, { method: 'DELETE' }),
-  chat: (message: string, floor_id: number, history: Message[]) => request<ChatReply>('chat/suggestions', {
+  chat: (message: string, floor_id: number, history: Message[], search_context: SearchContext | null) => request<ChatReply>('chat/suggestions', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message, floor_id, history }), signal: AbortSignal.timeout(48_000),
+    body: JSON.stringify({ message, floor_id, history, search_context }), signal: AbortSignal.timeout(48_000),
   }),
 }
 

@@ -41,12 +41,13 @@ def model(monkeypatch, resource="A-03", end="15:00", extra_end=None, chosen_inde
     monkeypatch.setattr(chat, "completion", mock_completion)
 
 
-def ask(message=f"Стол {TEST_DAY} с 14 до 15", history=None):
+def ask(message=f"Стол {TEST_DAY} с 14 до 15", history=None, search_context=None):
     async def request():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=chat.app),
                                      base_url="http://chat") as client:
             return await client.post("/api/chat/suggestions", json={"message": message, "floor_id": 1,
-                                                                    "history": history or []})
+                                                                    "history": history or [],
+                                                                    "search_context": search_context})
     return asyncio.run(request())
 
 
@@ -72,7 +73,7 @@ def test_conflicting_model_lookups_request_clarification(chat_env, monkeypatch):
     result = ask()
     assert result.status_code == 200
     assert result.json() == {"message": "Уточните один этаж, тип места и интервал, которые нужно проверить.",
-                             "proposal": None}
+                             "proposal": None, "search_context": None}
 
 
 @pytest.mark.parametrize(("resource", "end", "reason"), [
@@ -137,7 +138,7 @@ def test_incomplete_query_does_not_guess_slot(chat_env, monkeypatch, message, mi
     monkeypatch.setattr(chat, "completion", no_lookup)
     result = ask(message)
     assert result.status_code == 200
-    assert result.json() == {"message": chat.CLARIFY[missing], "proposal": None}
+    assert result.json() == {"message": chat.CLARIFY[missing], "proposal": None, "search_context": None}
 
 
 def test_followup_supplies_missing_interval(chat_env, monkeypatch, guests, db):
@@ -150,3 +151,39 @@ def test_followup_supplies_missing_interval(chat_env, monkeypatch, guests, db):
     assert result.status_code == 200
     assert result.json()["proposal"]["resource_id"] == "A-03"
     assert first.get("/bookings").json() == []
+
+
+def test_full_session_refines_suggestion_without_repeating_date_and_time(chat_env, monkeypatch, guests, db):
+    initial = f"забронироуй на {TEST_DAY} с 20:00 по 21:00 тихую хону"
+    calls = []
+
+    async def wrong_room_lookup(client, messages, *, tools=False, with_tool_history=True):
+        if tools:
+            calls.append(messages.copy())
+            return {"tool_calls": [{"id": "lookup", "type": "function", "function": {
+                "name": "find_availability", "arguments": json.dumps({
+                    "floor_id": 1, "date": TEST_DAY, "start": "20:00",
+                    "end": "21:00" if len(calls) == 1 else "22:00", "kind": "room",
+                }),
+            }}]}
+        found = json.loads(messages[-1]["content"])
+        assert found["kind"] == "desk" and found["end"] == "21:00"
+        assert found["resources"] and all(item["zone"] == "Тихая зона" for item in found["resources"])
+        return {"content": json.dumps({"action": "propose", "resource_id": found["resources"][0]["id"],
+                                       **{key: found[key] for key in ("floor_id", "date", "start", "end")}})}
+
+    monkeypatch.setattr(chat, "completion", wrong_room_lookup)
+    first = ask(initial)
+    assert first.status_code == 200, first.text
+    previous = first.json()
+    history = [{"role": "user", "content": initial}, {"role": "assistant", "content": previous["message"]}]
+    history += [{"role": "user", "content": "Ещё вариант"},
+                {"role": "assistant", "content": previous["message"]}] * 5
+    followup = ask("одно место в тихой зоне", history, previous["search_context"])
+    assert followup.status_code == 200, followup.text
+    assert followup.json()["proposal"] == previous["proposal"]
+    assert calls[-1][1:-1] == history
+    assert guests[0].get("/bookings").json() == []
+    assert ask("Новый запрос: переговорная", history, previous["search_context"]).json() == {
+        "message": chat.CLARIFY["both"], "proposal": None, "search_context": None,
+    }

@@ -1,11 +1,24 @@
 import { ArrowUp, LoaderCircle, Sparkles } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { api, type Message, type Proposal } from './api'
+import { api, type Message, type Proposal, type SearchContext } from './api'
 
 type Turn = Message & { error?: boolean }
+type Session = { messages: Turn[]; searchContext: SearchContext | null }
+const sessionKey = 'mesta.chat.v1'
+
+function readSession(): Session {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(sessionKey) ?? 'null') as Session | null
+    if (saved && Array.isArray(saved.messages)) return saved
+  } catch {
+    // Chat still works when browser storage is unavailable.
+  }
+  return { messages: [], searchContext: null }
+}
 
 export function Chat({ floor, onProposal }: { floor: number; onProposal: (proposal: Proposal) => void }) {
-  const [messages, setMessages] = useState<Turn[]>([])
+  const [session, setSession] = useState(readSession)
+  const { messages, searchContext } = session
   const [draft, setDraft] = useState('')
   const [pending, setPending] = useState(false)
   const transcript = useRef<HTMLDivElement>(null)
@@ -14,21 +27,30 @@ export function Chat({ floor, onProposal }: { floor: number; onProposal: (propos
     if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight
   }, [messages, pending])
 
+  useEffect(() => {
+    try { sessionStorage.setItem(sessionKey, JSON.stringify(session)) } catch {
+      // The active conversation is also kept in React state.
+    }
+  }, [session])
+
   async function send(text: string) {
     const content = text.trim()
     if (!content || pending) return
-    const history = messages.filter(message => !message.error).slice(-8)
+    const history = messages.filter(message => !message.error)
       .map(({ role, content }) => ({ role, content }))
-    setMessages(current => [...current, { role: 'user', content }])
+    setSession(current => ({ ...current, messages: [...current.messages, { role: 'user', content }] }))
     setDraft('')
     setPending(true)
     try {
-      const reply = await api.chat(content, floor, history)
-      setMessages(current => [...current, { role: 'assistant', content: reply.message }])
+      const reply = await api.chat(content, floor, history, searchContext)
+      setSession(current => ({
+        messages: [...current.messages, { role: 'assistant', content: reply.message }],
+        searchContext: reply.search_context === undefined ? current.searchContext : reply.search_context,
+      }))
       if (reply.proposal) onProposal(reply.proposal)
     } catch {
-      setMessages(current => [...current, { role: 'assistant', error: true,
-        content: 'Подбор сейчас недоступен. Попробуйте ещё раз или выберите место на плане.' }])
+      setSession(current => ({ ...current, messages: [...current.messages, { role: 'assistant', error: true,
+        content: 'Подбор сейчас недоступен. Попробуйте ещё раз или выберите место на плане.' }] }))
     } finally {
       setPending(false)
     }
