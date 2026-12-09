@@ -283,3 +283,36 @@ def test_room_capacity_survives_time_clarification_and_typo(chat_env, monkeypatc
     else:
         assert reply["proposal"] is None and "переговорной для 9 человек" in reply["message"]
     assert guests[0].get("/bookings").json() == []
+
+
+def test_open_zone_switches_from_group_to_single_desk(chat_env, monkeypatch, guests, db):
+    message = "заброинируй за завтра открытую зону с 15 до 17"
+    history = [{"role": "user", "content": "Нужна переговорная завтра с 14 до 15 на 4 места"},
+               {"role": "assistant", "content": "Нашёл подходящий вариант: «Озеро», этаж 1."}]
+    previous = {"floor_id": 1, "date": TEST_DAY, "start": "14:00", "end": "15:00",
+                "kind": "room", "zone": None, "min_capacity": 4}
+
+    async def interpret(client, messages, *, tools=False, with_tool_history=True):
+        slot = {"floor_id": 1, "date": TEST_DAY, "start": "15:00", "end": "17:00"}
+        if tools:
+            assert messages[-1]["content"] == message
+            return {"tool_calls": [{"id": "lookup", "type": "function", "function": {
+                "name": "find_availability", "arguments": json.dumps({
+                    **slot, "kind": "desk", "zone": "Открытая зона", "zone_source": "открытую зону",
+                    "date_source": "за завтра", "start_source": "15", "end_source": "17",
+                    "min_capacity": 4, "capacity_source": "4 места",
+                }),
+            }}]}
+        found = json.loads(messages[-1]["content"])
+        assert found["kind"] == "desk" and found["resources"]
+        assert {resource["zone"] for resource in found["resources"]} == {"Открытая зона"}
+        return {"content": json.dumps({**slot, "action": "propose", "resource_id": found["resources"][0]["id"]})}
+
+    monkeypatch.setattr(chat, "completion", interpret)
+    result = ask(message, history, previous)
+    assert result.status_code == 200, result.text
+    reply = result.json()
+    assert reply["proposal"]["resource_id"] in {"A-01", "A-02", "A-03", "A-04"}
+    assert reply["search_context"] == {**previous, "start": "15:00", "end": "17:00", "kind": "desk",
+                                       "zone": "Открытая зона", "min_capacity": 1}
+    assert guests[0].get("/bookings").json() == []

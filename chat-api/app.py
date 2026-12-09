@@ -61,6 +61,7 @@ class GroundedLookup(SearchContext):
     start_source: str | None = Field(max_length=1000, description="Verbatim start time phrase from a user message. Null only for an unchanged start from the last lookup.")
     end_source: str | None = Field(max_length=1000, description="Verbatim end time or duration phrase from a user message. Null only for an unchanged end from the last lookup.")
     capacity_source: str | None = Field(default=None, max_length=1000, description="Verbatim phrase for a new party size, such as '4 места'.")
+    zone_source: str | None = Field(default=None, max_length=1000, description="Verbatim phrase in the latest user message that selects a desk zone. Leave null when keeping a zone from earlier turns.")
 
 
 class ChatRequest(BaseModel):
@@ -126,7 +127,7 @@ CLARIFY = {
     "date": "На какую дату подобрать место? Можно написать «сегодня» или «завтра».",
     "time": "На какое время подобрать место? Укажите начало и конец, например 14:00–15:00.",
     "both": "На какую дату и интервал подобрать место? Например: завтра с 14:00 до 15:00.",
-    "request": "Что вам нужно: рабочее место или переговорная? Напишите дату и время, и я проверю план.",
+    "request": "Что подобрать — рабочий стол или переговорную?",
     "multiple_desks": "За одно подтверждение можно забронировать один стол или одну переговорную. Подобрать переговорную на всех?",
 }
 
@@ -147,6 +148,10 @@ def supplied_by_user(source: str, user_messages: list[str]) -> bool:
 
 def requested_capacity(result: GroundedLookup | Clarification, previous: ChatContext | None, user_messages: list[str]):
     remembered = previous.min_capacity if previous else None
+    latest = user_messages[-1:]
+    if isinstance(result, GroundedLookup) and result.zone and supplied_by_user(excerpt(result.zone_source), latest):
+        if not supplied_by_user(excerpt(result.capacity_source), latest):
+            return 1
     if result.min_capacity is None:
         return remembered
     if remembered is None or supplied_by_user(excerpt(result.capacity_source), user_messages):
@@ -235,17 +240,23 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
     tomorrow is {today + timedelta(days=1)}. Weeks start Monday. Use Moscow local dates/times.
     For a new search, default to floor {request.floor_id} unless the user asks for floor 1 or 2.
     This is an ongoing search. After a suggestion, treat follow-ups as edits to the current request.
-    Keep the previous user's date, interval, floor, kind, capacity and zone unless the user changes them.
+    Keep the previous date, interval, floor and resource requirements unless the user changes them.
+    A time-only follow-up keeps the previous resource type, party size and zone.
     The latest explicit detail wins. Use the user's words for requirements, not previous assistant suggestions.
     Known search details: {previous.model_dump_json() if previous else 'none'}. Reuse them unless the user changes them.
     Understand natural Russian, including words out of order, typos and details split across messages.
     A date phrase is valid anywhere in the request, including at the end of a sentence about time.
     For «до 11 утра, стол тихий на завтра, начало в 9 утра», use 09:00 to 11:00 tomorrow with
     date_source='на завтра', start_source='в 9 утра', end_source='до 11 утра'.
-    A request for one place in an office zone means a desk. For a requested desk zone, set the exact zone from the schema.
+    If the latest request names the open, quiet or team desk zone without a new group size, find one desk even when
+    the previous request was for a meeting room for several people. A zone alone is enough to identify the resource type.
+    Set kind='desk', min_capacity=1, zone to the exact schema value and zone_source to the quoted zone phrase.
+    For «заброинируй за завтра открытую зону с 15 до 17», use a desk in «Открытая зона» tomorrow at 15:00–17:00
+    with zone_source='открытую зону', date_source='за завтра', start_source='15' and end_source='17'.
     A number of seats or people such as «4 места» means one meeting room (kind='room') with min_capacity=4.
-    Carry the party size across turns, including replies containing only a time. If the user explicitly wants several
-    separate desks, clarify with missing='multiple_desks'. When available rooms otherwise suit the request equally,
+    Set zone=null for a meeting room because desk zones contain only workstations.
+    Carry the party size across replies that only give a time. If the latest request explicitly asks for several
+    separate desks or several places in a desk zone, clarify with missing='multiple_desks'. When rooms suit equally,
     propose the smallest capacity that seats everyone.
     Never book or cancel. Call find_availability once only with a known date and full interval in the user's context.
     Both endpoints (or a start and duration) must be grounded in the user's messages or an unchanged last lookup.
@@ -306,6 +317,8 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
         search_context = search_context.model_copy(update={"min_capacity": capacity})
         if capacity and capacity > 1:
             search_context = search_context.model_copy(update={"kind": "room", "zone": None})
+        elif search_context.zone:
+            search_context = search_context.model_copy(update={"kind": "desk"})
         zone = search_context.zone
         query = Lookup.model_validate(search_context.model_dump(exclude={"zone", "min_capacity"}))
         try:
