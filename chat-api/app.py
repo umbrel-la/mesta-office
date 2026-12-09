@@ -71,6 +71,11 @@ class ChatReply(BaseModel):
     proposal: Proposal | None = None
 
 
+class LookupChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    index: Annotated[int, Field(ge=0)] | None
+
+
 @dataclass
 class SuggestionProgress:
     stage: str = "configuration"
@@ -114,14 +119,15 @@ INTERVAL_HINT = re.compile(
 )
 
 
-async def completion(client: httpx.AsyncClient, messages: list[dict], *, tools=False):
+async def completion(client: httpx.AsyncClient, messages: list[dict], *, tools=False, with_tool_history=True):
     body = {
         "model": os.getenv("OPENROUTER_MODEL", DEFAULT_MODEL) or DEFAULT_MODEL,
         "messages": messages, "temperature": 0, "max_tokens": 520,
         "provider": {"require_parameters": True},
         "response_format": {"type": "json_object"},
-        "tools": [tool_spec], "tool_choice": "auto" if tools else "none",
     }
+    if with_tool_history:
+        body.update(tools=[tool_spec], tool_choice="auto" if tools else "none")
     response = await client.post(OPENROUTER, json=body)
     response.raise_for_status()
     return response.json()["choices"][0]["message"]
@@ -192,14 +198,26 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
             return ChatReply(message=CLARIFY[decision.missing])
         if any(call["function"]["name"] != "find_availability" for call in calls):
             raise SuggestionFailure("unexpected_tool_name")
-        query, *alternatives = [Lookup.model_validate_json(call["function"]["arguments"]) for call in calls]
-        if any(alternative != query for alternative in alternatives):
-            logger.info("Suggestion needs clarification: stage=model_lookup reason=conflicting_tool_calls")
-            return ChatReply(message="Уточните один этаж, тип места и интервал, которые нужно проверить.")
-        # Identical calls need one lookup and one matching tool response.
-        if alternatives:
+        lookups = [Lookup.model_validate_json(call["function"]["arguments"]) for call in calls]
+        index = 0
+        if any(lookup != lookups[0] for lookup in lookups[1:]):
+            # Resolve competing model-generated scopes without running several MCP calls.
+            options = json.dumps([lookup.model_dump() for lookup in lookups])
+            resolution = await completion(client, [*messages, {"role": "system", "content":
+                "Resolve the original user request to exactly one of the following lookups. "
+                f"Use floor {request.floor_id} unless the user explicitly requested a different floor. "
+                "Use the explicit time and date from the request, including the conversation above. "
+                'Return only JSON {"index":0}, replacing 0 with the zero-based index of the best match. '
+                'If no option matches unambiguously, return {"index":null}. Options: ' + options,
+            }], with_tool_history=False)
+            index = LookupChoice.model_validate_json(resolution["content"]).index
+            if index is None or index >= len(lookups):
+                logger.info("Suggestion needs clarification: stage=model_lookup reason=conflicting_tool_calls")
+                return ChatReply(message="Уточните один этаж, тип места и интервал, которые нужно проверить.")
+            logger.info("Suggestion resolved competing lookups: stage=model_lookup tool_calls=%d", len(calls))
+        elif len(calls) > 1:
             logger.info("Suggestion lookup deduplicated: stage=model_lookup tool_calls=%d", len(calls))
-        call = calls[0]
+        call, query = calls[index], lookups[index]
         tool_call_id = call["id"]
         progress.stage = "mcp"
         available = await live_availability(query)

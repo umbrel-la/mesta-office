@@ -20,10 +20,12 @@ def chat_env(monkeypatch, live):
     monkeypatch.setenv("MCP_TOKEN", live.env["MCP_TOKEN"])
 
 
-def model(monkeypatch, resource="A-03", end="15:00", extra_end=None):
+def model(monkeypatch, resource="A-03", end="15:00", extra_end=None, chosen_index=None):
     slot = {"floor_id": 1, "date": TEST_DAY, "start": "14:00", "end": "15:00"}
 
-    async def mock_completion(*args, tools=False):
+    async def mock_completion(*args, tools=False, with_tool_history=True):
+        if not with_tool_history:
+            return {"content": json.dumps({"index": chosen_index})}
         if tools:
             ends = [slot["end"]] if extra_end is None else [slot["end"], extra_end]
             return {"tool_calls": [{"id": f"tool_{index}", "type": "function", "function": {
@@ -48,11 +50,11 @@ def ask(message=f"Стол {TEST_DAY} с 14 до 15", history=None):
     return asyncio.run(request())
 
 
-@pytest.mark.parametrize("extra_end", [None, "15:00"])
+@pytest.mark.parametrize("extra_end", [None, "15:00", "15:30"])
 def test_real_mcp_is_read_only_until_confirmation(chat_env, monkeypatch, guests, db, extra_end):
     first, second = guests
     assert confirm(second, start="14:00", end="15:00").status_code == 201
-    model(monkeypatch, extra_end=extra_end)
+    model(monkeypatch, extra_end=extra_end, chosen_index=0)
     result = ask()
     assert result.status_code == 200, result.text
     proposal = result.json()["proposal"]
