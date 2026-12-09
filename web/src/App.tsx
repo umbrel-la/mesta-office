@@ -283,8 +283,6 @@ export function App() {
           <Chat floor={slot.floor_id} onProposal={showProposal} />
         </aside>
       </div>
-
-      <footer className="site-footer"><span>Места · демонстрационный офис</span><span>Два этажа, одно пространство</span></footer>
     </main>
   </>
 }

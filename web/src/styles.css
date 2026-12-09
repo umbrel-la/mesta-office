@@ -33,7 +33,7 @@ button svg, dt svg { flex: 0 0 auto; }
 .guest-tag { display: flex; gap: 8px; align-items: center; color: var(--muted); font-weight: 700; font-size: 12px; white-space: nowrap; }
 .guest-avatar { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid #e8e3fa; border-radius: 50%; background: #f5f2ff; color: #5b4a96; font-size: 12px; }
 
-.page { max-width: 1376px; margin: 0 auto; padding: 0 44px; }
+.page { max-width: 1376px; margin: 0 auto; padding: 0 44px 22px; }
 .intro { display: flex; gap: 16px; justify-content: space-between; align-items: end; padding: 37px 0 25px; }
 .eyebrow { display: flex; align-items: center; gap: 8px; color: #5540ac; font-size: 10px; font-weight: 850; letter-spacing: .14em; }
 .eyebrow > span { display: inline-block; width: 8px; height: 8px; background: #805cf8; border-radius: 3px; transform: rotate(-12deg); }
@@ -160,7 +160,6 @@ button svg, dt svg { flex: 0 0 auto; }
 .list-empty h2 { font-size: 20px; margin-top: 10px; }
 .list-empty button { margin-top: 13px; }
 .list-message { display: flex; align-items: center; gap: 8px; color: var(--muted); padding: 13px 0; font-size: 13px; }
-.site-footer { display: flex; justify-content: space-between; color: var(--muted); font-size: 10px; font-weight: 700; padding: 16px 1px 22px; }
 .spin { animation: spin 1.2s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
@@ -192,5 +191,4 @@ button svg, dt svg { flex: 0 0 auto; }
   .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding-bottom: 10px; }
   .plan-viewport { min-height: 233px; }
   .sidebar { grid-template-columns: minmax(0, 1fr); }
-  .site-footer { gap: 10px; }
 }
