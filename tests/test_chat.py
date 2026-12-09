@@ -316,3 +316,53 @@ def test_open_zone_switches_from_group_to_single_desk(chat_env, monkeypatch, gue
     assert reply["search_context"] == {**previous, "start": "15:00", "end": "17:00", "kind": "desk",
                                        "zone": "Открытая зона", "min_capacity": 1}
     assert guests[0].get("/bookings").json() == []
+
+
+@pytest.mark.parametrize("ask_date_first", [False, True])
+def test_today_takes_priority_over_previous_room_date(chat_env, monkeypatch, ask_date_first):
+    today = chat.datetime.now(chat.MOSCOW).date()
+    tomorrow = (today + chat.timedelta(days=1)).isoformat()
+    message = "заронируй на сегодня с 21 до 23 на 8 мест"
+    history = [{"role": "user", "content": "Переговорная на завтра с 14 до 15 для 4 человек"},
+               {"role": "assistant", "content": "Нашёл подходящий вариант: «Озеро», этаж 1."}]
+    previous = {"floor_id": 1, "date": tomorrow, "start": "14:00", "end": "15:00",
+                "kind": "room", "zone": None, "min_capacity": 4}
+    slot = {"floor_id": 1, "date": today.isoformat(), "start": "21:00", "end": "23:00"}
+    model_lookups = []
+
+    async def interpret(client, messages, *, tools=False, with_tool_history=True):
+        if tools:
+            model_lookups.append(messages.copy())
+            assert f"«на сегодня», which identifies {today}" in messages[0]["content"]
+            if ask_date_first and len(model_lookups) == 1:
+                return {"content": json.dumps({"action": "clarify", "missing": "date"})}
+            return {"tool_calls": [{"id": "lookup", "type": "function", "function": {
+                "name": "find_availability", "arguments": json.dumps({
+                    **slot, "date": tomorrow, "kind": "room", "min_capacity": 8,
+                    "date_source": "на завтра", "start_source": "с 21", "end_source": "до 23",
+                    "capacity_source": "8 мест",
+                }),
+            }}]}
+        available = json.loads(messages[-1]["content"])
+        assert available["date"] == slot["date"] and available["resources"][0]["id"] == "R-03"
+        return {"content": json.dumps({**slot, "action": "propose", "resource_id": "R-03"})}
+
+    async def lookup(query):
+        assert query.model_dump() == {**slot, "kind": "room"}
+        return chat.Availability(**query.model_dump(), resources=[
+            chat.FreeResource(id="R-03", name="Маяк", capacity=8, zone="Южное крыло"),
+        ])
+
+    monkeypatch.setattr(chat, "completion", interpret)
+    monkeypatch.setattr(chat, "live_availability", lookup)
+    response = ask(message, history, previous)
+    assert response.status_code == 200, response.text
+    assert response.json()["proposal"] == {**slot, "action": "propose", "resource_id": "R-03"}
+    assert response.json()["search_context"]["min_capacity"] == 8
+    assert len(model_lookups) == (2 if ask_date_first else 1)
+
+
+@pytest.mark.parametrize("message", ["переговорную не на сегодня", "найди на сегодня или на завтра"])
+def test_relative_date_hint_leaves_negation_and_alternatives_to_model(message):
+    today = chat.datetime.now(chat.MOSCOW).date()
+    assert chat.explicit_relative_date(message, today) is None

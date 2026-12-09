@@ -132,6 +132,8 @@ CLARIFY = {
 }
 
 NEW_SEARCH = re.compile(r"^\s*(?:новый запрос|забудь прошлый запрос|начн[её]м заново)\b", re.IGNORECASE)
+RELATIVE_DATE = re.compile(r"\b(не\s+)?(?:на\s+)?(послезавтра|сегодня|завтра)\b")
+RELATIVE_DATE_OFFSETS = {"сегодня": 0, "завтра": 1, "послезавтра": 2}
 
 
 def normalize(text: str) -> str:
@@ -144,6 +146,30 @@ def excerpt(source: str | None) -> str:
 
 def supplied_by_user(source: str, user_messages: list[str]) -> bool:
     return any(character.isalnum() for character in source) and any(source in message for message in user_messages)
+
+
+def explicit_relative_date(message: str, today: date) -> tuple[str, str] | None:
+    matches = list(RELATIVE_DATE.finditer(message))
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    negated, word = match.groups()
+    source = match.group(0)
+    if negated or (not source.startswith("на ") and excerpt(message) != word):
+        return None
+    return (today + timedelta(days=RELATIVE_DATE_OFFSETS[word])).isoformat(), source
+
+
+def with_explicit_date(result: GroundedLookup | Clarification, mentioned_date: tuple[str, str] | None,
+                       latest_message: str):
+    if mentioned_date:
+        day, phrase = mentioned_date
+        source = excerpt(result.date_source)
+        # Preserve a different date the model actually quoted from the latest message.
+        same_day = any(match.group(2) == phrase.split()[-1] for match in RELATIVE_DATE.finditer(source))
+        if not supplied_by_user(source, [latest_message]) or same_day:
+            return result.model_copy(update={"date": day, "date_source": phrase})
+    return result
 
 
 def requested_capacity(result: GroundedLookup | Clarification, previous: ChatContext | None, user_messages: list[str]):
@@ -170,6 +196,7 @@ def remember_request(result: GroundedLookup | Clarification, previous: ChatConte
     if isinstance(previous, SearchContext) and previous.date == day:
         return previous.model_copy(update={"min_capacity": capacity})
     return PendingSearch(date=day, min_capacity=capacity) if day or capacity else None
+
 
 def missing_lookup_details(lookup: GroundedLookup, previous: ChatContext | None,
                            user_messages: list[str]) -> Literal["date", "time", "both"] | None:
@@ -236,6 +263,11 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
                 break
     user_messages = [normalize(message.content) for message in history if message.role == "user"] + [normalize(request.message)]
     today = datetime.now(MOSCOW).date()
+    mentioned_date = explicit_relative_date(user_messages[-1], today)
+    date_hint = ""
+    if mentioned_date:
+        day, phrase = mentioned_date
+        date_hint = f"The latest user message contains «{phrase}», which identifies {day} in Moscow. Use that date rather than an older date and quote «{phrase}» as date_source."
     instructions = f"""You are Mesta's office booking assistant. Today in Europe/Moscow is {today};
     tomorrow is {today + timedelta(days=1)}. Weeks start Monday. Use Moscow local dates/times.
     For a new search, default to floor {request.floor_id} unless the user asks for floor 1 or 2.
@@ -244,6 +276,8 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
     A time-only follow-up keeps the previous resource type, party size and zone.
     The latest explicit detail wins. Use the user's words for requirements, not previous assistant suggestions.
     Known search details: {previous.model_dump_json() if previous else 'none'}. Reuse them unless the user changes them.
+    {date_hint}
+    A new date in the latest user message overrides an earlier date even when the user asks for the same resource type.
     Understand natural Russian, including words out of order, typos and details split across messages.
     A date phrase is valid anywhere in the request, including at the end of a sentence about time.
     For «до 11 утра, стол тихий на завтра, начало в 9 утра», use 09:00 to 11:00 tomorrow with
@@ -280,17 +314,25 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
                 {"role": "user", "content": request.message}]
     progress.stage = "model_lookup"
     async with httpx.AsyncClient(headers={"Authorization": f"Bearer {key}"}, timeout=18) as client:
-        reply = await completion(client, messages, tools=True)
-        calls = reply.get("tool_calls") or []
-        if not calls:
+        for attempt in range(2):
+            reply = await completion(client, messages, tools=True)
+            calls = reply.get("tool_calls") or []
+            if calls:
+                break
             decision = decision_adapter.validate_json(reply["content"])
             if not isinstance(decision, Clarification):
                 raise SuggestionFailure("proposal_without_lookup")
-            context = remember_request(decision, previous, user_messages)
-            return ChatReply(message=CLARIFY[decision.missing], search_context=context)
+            if mentioned_date and decision.missing in {"date", "both"} and not attempt:
+                messages.append({"role": "system", "content": date_hint +
+                    " Recheck the latest wording for the interval and type. Call the lookup if the user supplied them."})
+                continue
+            context = remember_request(with_explicit_date(decision, mentioned_date, user_messages[-1]), previous, user_messages)
+            missing = "time" if mentioned_date and decision.missing in {"date", "both"} else decision.missing
+            return ChatReply(message=CLARIFY[missing], search_context=context)
         if any(call["function"]["name"] != "find_availability" for call in calls):
             raise SuggestionFailure("unexpected_tool_name")
-        grounded = [GroundedLookup.model_validate_json(call["function"]["arguments"]) for call in calls]
+        grounded = [with_explicit_date(GroundedLookup.model_validate_json(call["function"]["arguments"]),
+                                       mentioned_date, user_messages[-1]) for call in calls]
         lookups = [SearchContext.model_validate(lookup.model_dump(include=set(SearchContext.model_fields)))
                    for lookup in grounded]
         index = 0
