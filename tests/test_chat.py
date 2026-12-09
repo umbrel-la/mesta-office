@@ -20,14 +20,17 @@ def chat_env(monkeypatch, live):
     monkeypatch.setenv("MCP_TOKEN", live.env["MCP_TOKEN"])
 
 
-def model(monkeypatch, resource="A-03", end="15:00"):
+def model(monkeypatch, resource="A-03", end="15:00", extra_end=None):
     slot = {"floor_id": 1, "date": TEST_DAY, "start": "14:00", "end": "15:00"}
 
     async def mock_completion(*args, tools=False):
         if tools:
-            return {"tool_calls": [{"id": "tool_1", "type": "function", "function": {
-                "name": "find_availability", "arguments": json.dumps({**slot, "kind": "desk"}),
-            }}]}
+            ends = [slot["end"]] if extra_end is None else [slot["end"], extra_end]
+            return {"tool_calls": [{"id": f"tool_{index}", "type": "function", "function": {
+                "name": "find_availability", "arguments": json.dumps({**slot, "end": lookup_end, "kind": "desk"}),
+            }} for index, lookup_end in enumerate(ends)]}
+        calls = args[1][-2]["tool_calls"]
+        assert len(calls) == 1 and calls[0]["id"] == args[1][-1]["tool_call_id"]
         tool_message = json.loads(args[1][-1]["content"])
         ids = [item["id"] for item in tool_message["resources"]]
         assert "A-01" not in ids and "A-03" in ids
@@ -45,29 +48,29 @@ def ask(message=f"Стол {TEST_DAY} с 14 до 15", history=None):
     return asyncio.run(request())
 
 
-def test_model_lookup_disallows_parallel_tool_calls():
-    def respond(request):
-        payload = json.loads(request.content)
-        assert payload["parallel_tool_calls"] is False
-        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
-
-    async def request():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            await chat.completion(client, [], tools=True)
-
-    asyncio.run(request())
-
-
-def test_real_mcp_is_read_only_until_confirmation(chat_env, monkeypatch, guests, db):
+@pytest.mark.parametrize("extra_end", [None, "15:00"])
+def test_real_mcp_is_read_only_until_confirmation(chat_env, monkeypatch, guests, db, extra_end):
     first, second = guests
     assert confirm(second, start="14:00", end="15:00").status_code == 201
-    model(monkeypatch)
+    model(monkeypatch, extra_end=extra_end)
     result = ask()
     assert result.status_code == 200, result.text
     proposal = result.json()["proposal"]
     assert proposal["resource_id"] == "A-03"
     assert first.get("/bookings").json() == [] and active_count(db, "A-03") == 0
     assert confirm(first, resource=proposal["resource_id"], start=proposal["start"], end=proposal["end"]).status_code == 201
+
+
+def test_conflicting_model_lookups_request_clarification(chat_env, monkeypatch):
+    async def unexpected_lookup(*args):
+        pytest.fail("Ambiguous requests should not reach MCP")
+
+    model(monkeypatch, extra_end="15:30")
+    monkeypatch.setattr(chat, "live_availability", unexpected_lookup)
+    result = ask()
+    assert result.status_code == 200
+    assert result.json() == {"message": "Уточните один этаж, тип места и интервал, которые нужно проверить.",
+                             "proposal": None}
 
 
 @pytest.mark.parametrize(("resource", "end", "reason"), [

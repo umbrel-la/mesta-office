@@ -122,8 +122,6 @@ async def completion(client: httpx.AsyncClient, messages: list[dict], *, tools=F
         "response_format": {"type": "json_object"},
         "tools": [tool_spec], "tool_choice": "auto" if tools else "none",
     }
-    if tools:
-        body["parallel_tool_calls"] = False
     response = await client.post(OPENROUTER, json=body)
     response.raise_for_status()
     return response.json()["choices"][0]["message"]
@@ -192,19 +190,23 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
             if not isinstance(decision, Clarification):
                 raise SuggestionFailure("proposal_without_lookup")
             return ChatReply(message=CLARIFY[decision.missing])
-        if len(calls) != 1:
-            raise SuggestionFailure("unexpected_tool_count")
-        call = calls[0]
-        if call["function"]["name"] != "find_availability":
+        if any(call["function"]["name"] != "find_availability" for call in calls):
             raise SuggestionFailure("unexpected_tool_name")
-        query = Lookup.model_validate_json(call["function"]["arguments"])
+        query, *alternatives = [Lookup.model_validate_json(call["function"]["arguments"]) for call in calls]
+        if any(alternative != query for alternative in alternatives):
+            logger.info("Suggestion needs clarification: stage=model_lookup reason=conflicting_tool_calls")
+            return ChatReply(message="Уточните один этаж, тип места и интервал, которые нужно проверить.")
+        # Identical calls need one lookup and one matching tool response.
+        if alternatives:
+            logger.info("Suggestion lookup deduplicated: stage=model_lookup tool_calls=%d", len(calls))
+        call = calls[0]
         tool_call_id = call["id"]
         progress.stage = "mcp"
         available = await live_availability(query)
         if not available.resources:
             return ChatReply(message="На выбранном этаже нет свободных мест этого типа на весь интервал. Проверим другое время или этаж?")
         messages.extend([
-            {"role": "assistant", "content": reply.get("content"), "tool_calls": calls},
+            {"role": "assistant", "content": reply.get("content"), "tool_calls": [call]},
             {"role": "tool", "tool_call_id": tool_call_id, "content": available.model_dump_json()},
         ])
         progress.stage = "model_proposal"
