@@ -95,7 +95,8 @@ test('конфликт предложения чата обновляет пла
   })
   expect(hold.status()).toBe(201)
   try {
-    await page.getByRole('button', { name: 'Забронировать' }).click()
+    const offer = page.getByRole('region', { name: 'Предложение для бронирования' })
+    await offer.getByRole('button', { name: 'Забронировать' }).click()
     await expect(page.getByRole('alert')).toContainText('Это место только что заняли')
     await expect(page.getByRole('button', { name: 'Переговорная Озеро, Занято' })).toBeVisible()
     expect(await myBookings(page)).toHaveLength(0)
@@ -140,7 +141,7 @@ test('состояния плана: загрузка, ошибка, повто�
   await expect(page.getByText(/Свободно 0 из 11/)).toBeVisible()
 })
 
-test('на телефоне прокрутка открывает подтверждение с плана и из чата', async ({ page }) => {
+test('на телефоне чат подтверждает своё предложение после обновления и выбора другого места на плане', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 560 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await openPlan(page)
@@ -151,15 +152,34 @@ test('на телефоне прокрутка открывает подтвер
   await expect(confirm).toBeInViewport({ ratio: 1 })
   await card.getByRole('button', { name: 'Снять выбор' }).click()
 
-  await page.route('**/api/chat/suggestions', route => route.fulfill({ json: {
-    message: 'Нашёл вариант: Облако.',
-    proposal: { date: '2098-12-10', start: '14:00', end: '15:00', floor_id: 2, resource_id: 'R-06' },
-  } }))
+  let queries = 0
+  await page.route('**/api/chat/suggestions', route => {
+    queries++
+    return route.fulfill({ json: {
+      message: 'Нашёл вариант: Облако.',
+      proposal: { date: '2098-12-10', start: '14:00', end: '15:00', floor_id: 2, resource_id: 'R-06' },
+    } })
+  })
   await page.getByRole('button', { name: /Переговорная завтра/ }).click()
   await expect(card.getByText('Предложение помощника')).toBeVisible()
   await expect(card.getByText('Облако', { exact: true })).toBeVisible()
-  await expect(confirm).toBeInViewport({ ratio: 1 })
+  const offer = page.getByRole('region', { name: 'Предложение для бронирования' })
+  const chatConfirm = offer.getByRole('button', { name: 'Забронировать' })
+  await expect(chatConfirm).toBeInViewport({ ratio: 1 })
+  await page.reload()
+  await expect(page.getByText(/Свободно \d+ из 11/)).toBeVisible()
+  await page.getByRole('button', { name: 'Стол A-01, Свободно' }).click()
+  await expect(card).toContainText('Стол A-01')
+  await expect(page.getByText('Нашёл вариант: Облако.', { exact: true })).toBeVisible()
+  await page.getByRole('textbox', { name: 'Запрос помощнику' }).fill('подтверждаю')
+  await page.getByRole('button', { name: 'Отправить запрос' }).click()
+  await expect(page.getByText('Нажмите «Забронировать» под предложением.')).toBeVisible()
+  expect(queries).toBe(1)
   expect(await myBookings(page)).toHaveLength(0)
+  await chatConfirm.click()
+  await expect(page.getByRole('region', { name: 'Помощник' }).getByText(/Бронь подтверждена.*Облако/)).toBeVisible()
+  await expect(chatConfirm).toHaveCount(0)
+  expect(await myBookings(page)).toEqual([expect.objectContaining({ resource_id: 'R-06', start: '14:00', end: '15:00' })])
 })
 
 test('реальный OpenRouter и MCP подбирают переговорную, пользователь её подтверждает', async ({ page }) => {

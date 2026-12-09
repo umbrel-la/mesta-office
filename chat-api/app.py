@@ -306,7 +306,7 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
     if selected is None:
         raise SuggestionFailure("proposal_resource_mismatch")
     return ChatReply(message=f"Нашёл подходящий вариант: «{selected.name}», этаж {decision.floor_id}. "
-                             "Проверьте детали на плане и подтвердите бронь.", proposal=decision,
+                             "Проверьте время и нажмите «Забронировать».", proposal=decision,
                      search_context=search_context)
 
 

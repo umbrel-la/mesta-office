@@ -8,7 +8,21 @@ import { FloorPlan, Legend } from './FloorPlan'
 
 type Selected = { proposal: Proposal; key: string; via: 'plan' | 'chat' }
 type PlanState = { key: string; revision: number; resources: Resource[]; error: boolean }
-type Notice = { type: 'success' | 'error'; text: string }
+type Notice = { type: 'success' | 'error'; text: string; inChat?: boolean }
+const chatOfferKey = 'mesta.chat.offer.v1'
+
+function readChatOffer(): Selected | null {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(chatOfferKey) ?? 'null') as Selected | null
+    return saved?.via === 'chat' && saved.proposal?.resource_id && saved.key ? saved : null
+  } catch {
+    return null
+  }
+}
+
+function sameProposal(first: Proposal, second: Proposal) {
+  return first.resource_id === second.resource_id && slotKey(first) === slotKey(second)
+}
 
 export function App() {
   const [view, setView] = useState<'plan' | 'bookings'>('plan')
@@ -19,6 +33,7 @@ export function App() {
   const [revision, setRevision] = useState(0)
   const [plan, setPlan] = useState<PlanState | null>(null)
   const [selected, setSelected] = useState<Selected | null>(null)
+  const [chatOffer, setChatOffer] = useState(readChatOffer)
   const [bookings, setBookings] = useState<Booking[]>([])
   const [bookingsState, setBookingsState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [notice, setNotice] = useState<Notice | null>(null)
@@ -39,6 +54,12 @@ export function App() {
     : undefined
   const availableChoice = chosen?.status === 'free' ? chosen : undefined
   const activeCount = bookings.filter(booking => booking.status === 'active').length
+
+  useEffect(() => {
+    try { sessionStorage.setItem(chatOfferKey, JSON.stringify(chatOffer)) } catch {
+      // The offer remains available in the active page when storage is disabled.
+    }
+  }, [chatOffer])
 
   useEffect(() => {
     const card = selectionCard.current
@@ -110,43 +131,63 @@ export function App() {
     if (!currentPlan || activeMutation.current || selected?.proposal.resource_id === resource.id) return
     scrollToSelection.current = true
     setNotice(null)
-    setSelected({ proposal: { ...slot, resource_id: resource.id }, key: crypto.randomUUID(), via: 'plan' })
+    const proposal = { ...slot, resource_id: resource.id }
+    setSelected({ proposal, key: chatOffer && sameProposal(chatOffer.proposal, proposal) ? chatOffer.key : crypto.randomUUID(), via: 'plan' })
   }
 
   function showProposal(proposal: Proposal) {
     const { resource_id, floor_id, date, start, end } = proposal
     const next = { floor_id, date, start, end }
-    scrollToSelection.current = true
+    const target: Selected = {
+      proposal: { ...next, resource_id },
+      key: selected && sameProposal(selected.proposal, proposal) ? selected.key : crypto.randomUUID(),
+      via: 'chat',
+    }
+    scrollToSelection.current = false
     setSlot(next)
-    setSelected(current => current?.proposal.resource_id === resource_id && slotKey(current.proposal) === slotKey(next)
-      ? { ...current, via: 'chat' }
-      : { proposal: { ...next, resource_id }, key: crypto.randomUUID(), via: 'chat' })
+    setSelected(target)
+    setChatOffer(target)
     setNotice(null)
     setView('plan')
     refreshPlan()
   }
 
-  async function confirm() {
-    if (!selected || !availableChoice || activeMutation.current) return
-    const { proposal, key } = selected
+  function startChatSearch() {
+    setChatOffer(null)
+    setSelected(current => current?.via === 'chat' ? null : current)
+    setNotice(current => current?.inChat ? null : current)
+  }
+
+  async function confirm(inChat = false) {
+    const target = inChat ? chatOffer : selected
+    if (!target || (!inChat && !availableChoice) || activeMutation.current) return
+    const { proposal, key } = target
+    function clearConfirmedChoice() {
+      setSelected(current => current && sameProposal(current.proposal, proposal) ? null : current)
+      setChatOffer(current => current && sameProposal(current.proposal, proposal) ? null : current)
+    }
     activeMutation.current = true
-    setMutation('confirm')
+    setMutation(inChat ? 'confirm-chat' : 'confirm')
     setNotice(null)
     try {
       const booking = await api.confirm(proposal, key)
-      setNotice({ type: 'success', text: booking.status === 'cancelled'
+      setNotice({ type: 'success', inChat, text: booking.status === 'cancelled'
         ? 'Это подтверждение относится к отменённой брони. Выберите место снова.'
         : `Бронь подтверждена: ${booking.name}, ${formatDay(booking.date)}, ${booking.start}–${booking.end}.` })
-      setSelected(current => current?.key === key ? null : current)
+      clearConfirmedChoice()
       refreshPlan()
       void loadBookings()
     } catch (error) {
       if (error instanceof ApiError && error.detail === 'resource_taken') {
-        setNotice({ type: 'error', text: 'Это место только что заняли. Выберите другое после обновления плана.' })
-        setSelected(current => current?.key === key ? null : current)
+        setNotice({ type: 'error', inChat, text: inChat
+          ? 'Это место только что заняли. Попросите помощника подобрать другое.'
+          : 'Это место только что заняли. Выберите другое после обновления плана.' })
+        clearConfirmedChoice()
         refreshPlan()
       } else {
-        setNotice({ type: 'error', text: 'Не удалось подтвердить бронь. Можно повторить тот же запрос.' })
+        setNotice({ type: 'error', inChat, text: inChat
+          ? 'Не удалось подтвердить бронь. Нажмите «Забронировать» ещё раз.'
+          : 'Не удалось подтвердить бронь. Можно повторить тот же запрос.' })
       }
     } finally {
       activeMutation.current = false
@@ -198,7 +239,7 @@ export function App() {
         <span className="timezone"><Clock3 size={15} /> Москва, МСК (UTC+3)</span>
       </div>
 
-      {notice && <div className={`notice ${notice.type}`} role={notice.type === 'error' ? 'alert' : 'status'}>
+      {notice && !notice.inChat && <div className={`notice ${notice.type}`} role={notice.type === 'error' ? 'alert' : 'status'}>
         {notice.type === 'success' ? <Check size={18} /> : <CircleAlert size={18} />}
         <span>{notice.text}</span><button type="button" aria-label="Закрыть уведомление" onClick={() => setNotice(null)}><X size={16} /></button>
       </div>}
@@ -280,7 +321,12 @@ export function App() {
                 : 'Выберите свободное место на плане, чтобы увидеть детали.'}</p>
             </div>}
           </section>
-          <Chat floor={slot.floor_id} onProposal={showProposal} />
+          <Chat floor={slot.floor_id} busy={Boolean(mutation)} confirming={mutation === 'confirm-chat'}
+            offer={chatOffer ? { proposal: chatOffer.proposal,
+              name: resources.find(resource => resource.id === chatOffer.proposal.resource_id)?.name,
+            } : undefined}
+            notice={notice?.inChat ? notice : undefined} onSearch={startChatSearch} onProposal={showProposal}
+            onConfirm={() => void confirm(true)} />
         </aside>
       </div>
     </main>
