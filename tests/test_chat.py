@@ -132,10 +132,15 @@ def test_log_model_lookup_failure_without_echoing_response(chat_env, monkeypatch
                                                  ("Найди стол", "both"),
                                                  ("Стол завтра с 14:00", "time")])
 def test_incomplete_query_does_not_guess_slot(chat_env, monkeypatch, message, missing):
-    async def no_lookup(*args, **kwargs):
-        pytest.fail("An incomplete request should not reach the model")
+    async def clarify(client, messages, *, tools=False, with_tool_history=True):
+        assert tools and messages[-1]["content"] == message
+        return {"content": json.dumps({"action": "clarify", "missing": missing})}
 
-    monkeypatch.setattr(chat, "completion", no_lookup)
+    async def no_lookup(*args):
+        pytest.fail("Clarification should not reach MCP")
+
+    monkeypatch.setattr(chat, "completion", clarify)
+    monkeypatch.setattr(chat, "live_availability", no_lookup)
     result = ask(message)
     assert result.status_code == 200
     assert result.json() == {"message": chat.CLARIFY[missing], "proposal": None, "search_context": None}
@@ -153,26 +158,31 @@ def test_followup_supplies_missing_interval(chat_env, monkeypatch, guests, db):
     assert first.get("/bookings").json() == []
 
 
-def test_full_session_refines_suggestion_without_repeating_date_and_time(chat_env, monkeypatch, guests, db):
-    initial = f"забронироуй на {TEST_DAY} с 20:00 по 21:00 тихую хону"
+@pytest.mark.parametrize("template", ["забронируй на {} мне в тихой зоне одно место с 9 утра до 11 утра",
+                                     "до одиннадцати утра, тихий стол на {}, начало в девять утра"])
+def test_full_session_refines_suggestion_without_repeating_date_and_time(chat_env, monkeypatch, guests, db, template):
+    initial = template.format(TEST_DAY)
     calls = []
 
-    async def wrong_room_lookup(client, messages, *, tools=False, with_tool_history=True):
+    async def interpret(client, messages, *, tools=False, with_tool_history=True):
         if tools:
+            if messages[-1]["content"].startswith("Новый запрос"):
+                assert len(messages) == 2 and "Last lookup: none" in messages[0]["content"]
+                return {"content": json.dumps({"action": "clarify", "missing": "both"})}
             calls.append(messages.copy())
             return {"tool_calls": [{"id": "lookup", "type": "function", "function": {
                 "name": "find_availability", "arguments": json.dumps({
-                    "floor_id": 1, "date": TEST_DAY, "start": "20:00",
-                    "end": "21:00" if len(calls) == 1 else "22:00", "kind": "room",
+                    "floor_id": 1, "date": TEST_DAY, "start": "09:00",
+                    "end": "11:00", "kind": "desk", "zone": "Тихая зона",
                 }),
             }}]}
         found = json.loads(messages[-1]["content"])
-        assert found["kind"] == "desk" and found["end"] == "21:00"
+        assert found["kind"] == "desk" and found["end"] == "11:00"
         assert found["resources"] and all(item["zone"] == "Тихая зона" for item in found["resources"])
         return {"content": json.dumps({"action": "propose", "resource_id": found["resources"][0]["id"],
                                        **{key: found[key] for key in ("floor_id", "date", "start", "end")}})}
 
-    monkeypatch.setattr(chat, "completion", wrong_room_lookup)
+    monkeypatch.setattr(chat, "completion", interpret)
     first = ask(initial)
     assert first.status_code == 200, first.text
     previous = first.json()
@@ -183,7 +193,27 @@ def test_full_session_refines_suggestion_without_repeating_date_and_time(chat_en
     assert followup.status_code == 200, followup.text
     assert followup.json()["proposal"] == previous["proposal"]
     assert calls[-1][1:-1] == history
+    assert '"start":"09:00"' in calls[-1][0]["content"]
     assert guests[0].get("/bookings").json() == []
     assert ask("Новый запрос: переговорная", history, previous["search_context"]).json() == {
         "message": chat.CLARIFY["both"], "proposal": None, "search_context": None,
     }
+
+
+@pytest.mark.parametrize(("day", "end", "missing"), [("2099-02-31", "15:00", "date"), (TEST_DAY, "13:00", "time")])
+def test_model_slot_must_be_valid_before_mcp(chat_env, monkeypatch, day, end, missing):
+    async def interpret(*args, **kwargs):
+        return {"tool_calls": [{"id": "lookup", "type": "function", "function": {
+            "name": "find_availability", "arguments": json.dumps({
+                "floor_id": 1, "date": day, "start": "14:00", "end": end, "kind": "desk",
+            }),
+        }}]}
+
+    async def no_lookup(*args):
+        pytest.fail("Invalid model parameters should not reach MCP")
+
+    monkeypatch.setattr(chat, "completion", interpret)
+    monkeypatch.setattr(chat, "live_availability", no_lookup)
+    result = ask()
+    assert result.status_code == 200
+    assert result.json()["message"] == chat.CLARIFY[missing]

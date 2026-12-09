@@ -12,6 +12,8 @@ async function myBookings(page: Page) {
 
 async function openPlan(page: Page) {
   await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1, name: 'Бронирование офиса', exact: true })).toBeVisible()
+  await expect(page.getByText('ПРОСТРАНСТВО ДЛЯ РАБОТЫ')).toHaveCount(0)
   await expect(page.getByText(/Свободно \d+ из 11/)).toBeVisible()
 }
 
@@ -72,8 +74,29 @@ test('план, фильтры, масштаб, резервирование и 
   }
   await page.reload()
   await page.getByRole('button', { name: /Мои брони/ }).click()
-  await page.getByRole('button', { name: 'Отменить бронь: Стол B-02' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Мои брони', exact: true })).toBeVisible()
+  let cancelCalls = 0
+  await page.route('**/api/booking/bookings/*', route => {
+    if (route.request().method() === 'DELETE') cancelCalls++
+    return route.continue()
+  })
+  const cancel = page.getByRole('button', { name: 'Отменить бронь: Стол B-02' })
+  const dialog = page.getByRole('dialog', { name: 'Отменить бронь?' })
+  await cancel.click()
+  await expect(dialog).toContainText('Стол B-02')
+  await expect(dialog).toContainText('10:00–11:00 МСК')
+  await expect(dialog.getByRole('button', { name: 'Оставить бронь' })).toBeFocused()
+  await dialog.getByRole('button', { name: 'Оставить бронь' }).click()
+  await expect(dialog).not.toBeVisible()
+  await cancel.click()
+  await page.keyboard.press('Escape')
+  await expect(dialog).not.toBeVisible()
+  expect(cancelCalls).toBe(0)
+  expect((await myBookings(page))[0].status).toBe('active')
+  await cancel.click()
+  await dialog.getByRole('button', { name: 'Да, отменить' }).click()
   await expect(page.getByText('Отменена', { exact: true })).toBeVisible()
+  expect(cancelCalls).toBe(1)
 })
 
 test('конфликт предложения чата обновляет план, форма работает при отказе чата', async ({ page, browser, baseURL }) => {
@@ -114,6 +137,7 @@ test('конфликт предложения чата обновляет пла
   await expect(page.getByText(/Бронь подтверждена/)).toBeVisible()
   await page.getByRole('button', { name: /Мои брони/ }).click()
   await page.getByRole('button', { name: 'Отменить бронь: Стол A-03' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Да, отменить' }).click()
   await expect(page.getByText('Отменена', { exact: true })).toBeVisible()
 })
 
@@ -208,5 +232,6 @@ test('реальный OpenRouter и MCP подбирают переговорн
   expect(rows[0]).toMatchObject({ start: '14:00', end: '15:00', kind: 'room', status: 'active' })
   await page.getByRole('button', { name: /Мои брони/ }).click()
   await page.getByRole('button', { name: /Отменить бронь/ }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Да, отменить' }).click()
   await expect(page.getByText('Отменена', { exact: true })).toBeVisible()
 })

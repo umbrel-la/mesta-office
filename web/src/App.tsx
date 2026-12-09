@@ -38,10 +38,14 @@ export function App() {
   const [bookingsState, setBookingsState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [notice, setNotice] = useState<Notice | null>(null)
   const [mutation, setMutation] = useState<string | null>(null)
+  const [cancellation, setCancellation] = useState<Booking | null>(null)
+  const [cancelError, setCancelError] = useState(false)
   const activeMutation = useRef(false)
   const bookingsRequest = useRef(0)
   const selectionCard = useRef<HTMLElement>(null)
   const scrollToSelection = useRef(false)
+  const cancelDialog = useRef<HTMLDialogElement>(null)
+  const keepBooking = useRef<HTMLButtonElement>(null)
 
   const planKey = slotKey(slot)
   const valid = Boolean(slot.date && slot.start && slot.end && slot.start < slot.end)
@@ -54,6 +58,17 @@ export function App() {
     : undefined
   const availableChoice = chosen?.status === 'free' ? chosen : undefined
   const activeCount = bookings.filter(booking => booking.status === 'active').length
+
+  useEffect(() => {
+    const dialog = cancelDialog.current
+    if (!dialog) return
+    if (cancellation && !dialog.open) {
+      dialog.showModal()
+      keepBooking.current?.focus()
+    } else if (!cancellation && dialog.open) {
+      dialog.close()
+    }
+  }, [cancellation])
 
   useEffect(() => {
     try { sessionStorage.setItem(chatOfferKey, JSON.stringify(chatOffer)) } catch {
@@ -200,14 +215,16 @@ export function App() {
     activeMutation.current = true
     setMutation(booking.id)
     setNotice(null)
+    setCancelError(false)
     try {
       await api.cancel(booking.id)
       setBookings(current => current.map(item => item.id === booking.id ? { ...item, status: 'cancelled' } : item))
+      setCancellation(null)
       setNotice({ type: 'success', text: `Бронь «${booking.name}» отменена. Интервал снова доступен.` })
       refreshPlan()
       void loadBookings()
     } catch {
-      setNotice({ type: 'error', text: 'Не удалось отменить бронь. Попробуйте ещё раз.' })
+      setCancelError(true)
     } finally {
       activeMutation.current = false
       setMutation(null)
@@ -232,8 +249,7 @@ export function App() {
 
     <main className="page">
       <div className="intro">
-        <div><span className="eyebrow"><span /> ПРОСТРАНСТВО ДЛЯ РАБОТЫ</span>
-          <h1>{view === 'plan' ? 'Найдите своё место' : 'Мои брони'}<span>.</span></h1>
+        <div><h1>{view === 'plan' ? 'Бронирование офиса' : 'Мои брони'}</h1>
           <p>{view === 'plan' ? 'Выберите рабочий стол или переговорную на плане офиса.' : 'Просматривайте и отменяйте брони из этого браузера.'}</p>
         </div>
         <span className="timezone"><Clock3 size={15} /> Москва, МСК (UTC+3)</span>
@@ -293,7 +309,10 @@ export function App() {
               <span className="side-icon">{booking.kind === 'room' ? <DoorOpen size={20} /> : <LayoutGrid size={20} />}</span>
               <div><h3>{booking.name}</h3><p>{booking.floor_id} этаж · {formatDay(booking.date)} · {booking.start}–{booking.end}</p></div>
               {booking.status === 'active' ? <button className="secondary" type="button" aria-label={`Отменить бронь: ${booking.name}`}
-                disabled={Boolean(mutation)} onClick={() => void cancel(booking)}>{mutation === booking.id ? 'Отменяем…' : 'Отменить'}</button>
+                disabled={Boolean(mutation)} onClick={() => {
+                  setCancelError(false)
+                  setCancellation(booking)
+                }}>Отменить</button>
                 : <span className="cancelled">Отменена</span>}
             </article>)}
           </section>
@@ -330,5 +349,27 @@ export function App() {
         </aside>
       </div>
     </main>
+    <dialog ref={cancelDialog} className="cancel-dialog" aria-labelledby="cancel-title" aria-describedby="cancel-details"
+      onCancel={event => {
+        event.preventDefault()
+        if (!activeMutation.current) setCancellation(null)
+      }}>
+      {cancellation && <>
+        <h2 id="cancel-title">Отменить бронь?</h2>
+        <div id="cancel-details">
+          <strong>{cancellation.name}</strong>
+          <p>{cancellation.floor_id} этаж · {formatDay(cancellation.date)} · {cancellation.start}–{cancellation.end} МСК</p>
+        </div>
+        <p>Место снова станет доступно на этот интервал.</p>
+        {cancelError && <p className="notice error" role="alert">Не удалось отменить бронь. Попробуйте ещё раз.</p>}
+        <div className="cancel-actions">
+          <button ref={keepBooking} type="button" className="secondary" disabled={Boolean(mutation)}
+            onClick={() => setCancellation(null)}>Оставить бронь</button>
+          <button type="button" className="danger" disabled={Boolean(mutation)} onClick={() => void cancel(cancellation)}>
+            {mutation === cancellation.id ? 'Отменяем…' : 'Да, отменить'}
+          </button>
+        </div>
+      </>}
+    </dialog>
   </>
 }

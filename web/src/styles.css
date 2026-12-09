@@ -25,7 +25,7 @@ button svg, dt svg { flex: 0 0 auto; }
 .site-header { background: var(--surface); border-bottom: 1px solid var(--border); }
 .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 72px; max-width: 1376px; margin: 0 auto; padding: 0 44px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; border: 0; background: transparent; padding: 0; font-size: 27px; line-height: 1; letter-spacing: -.085em; color: var(--ink); font-weight: 850; }
-.brand-dot, .intro h1 span { color: var(--accent); }
+.brand-dot { color: var(--accent); }
 .bar nav { display: flex; align-items: center; gap: 6px; }
 .bar nav button { display: flex; align-items: center; gap: 8px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); padding: 10px 13px; font-weight: 750; font-size: 13px; white-space: nowrap; }
 .bar nav button[aria-current], .bar nav button:hover { background: var(--soft); color: var(--accent-dark); }
@@ -35,9 +35,7 @@ button svg, dt svg { flex: 0 0 auto; }
 
 .page { max-width: 1376px; margin: 0 auto; padding: 0 44px 22px; }
 .intro { display: flex; gap: 16px; justify-content: space-between; align-items: end; padding: 37px 0 25px; }
-.eyebrow { display: flex; align-items: center; gap: 8px; color: #5540ac; font-size: 10px; font-weight: 850; letter-spacing: .14em; }
-.eyebrow > span { display: inline-block; width: 8px; height: 8px; background: #805cf8; border-radius: 3px; transform: rotate(-12deg); }
-.intro h1 { margin: 8px 0 4px; font-size: clamp(34px, 4vw, 53px); font-weight: 850; line-height: 1.12; letter-spacing: -.065em; }
+.intro h1 { margin: 0 0 4px; font-size: clamp(30px, 4vw, 49px); font-weight: 850; line-height: 1.12; letter-spacing: -.055em; }
 .intro p { color: var(--muted); font-size: 14px; line-height: 1.6; }
 .timezone { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--border); background: #fff; border-radius: 8px; color: var(--muted); padding: 8px 11px; font-size: 11px; white-space: nowrap; font-weight: 750; }
 .timezone svg { color: #7260bb; }
@@ -154,6 +152,19 @@ button svg, dt svg { flex: 0 0 auto; }
 .notice.error { background: #ffede8; color: #8c3e2d; }
 .notice.chat-notice { margin: 10px 0 0; font-size: 12px; }
 .notice button { margin-left: auto; }
+
+.cancel-dialog { width: min(420px, calc(100% - 32px)); max-width: none; padding: 21px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); color: var(--ink); box-shadow: 0 18px 56px #2f24613d; }
+.cancel-dialog::backdrop { background: #211a39a3; }
+.cancel-dialog h2 { font-size: 22px; font-weight: 850; line-height: 1.2; }
+#cancel-details { padding: 10px 12px; margin: 13px 0 10px; border-radius: 8px; background: #f7f5fd; }
+#cancel-details strong { font-size: 14px; }
+.cancel-dialog p { margin: 4px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.cancel-dialog .notice.error { margin-top: 10px; color: #8c3e2d; }
+.cancel-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 16px; }
+.cancel-actions button { min-height: 42px; }
+.danger { padding: 8px 11px; border: 1px solid transparent; border-radius: 8px; background: #a52c42; color: #fff; font-size: 12px; font-weight: 850; }
+.danger:hover:not(:disabled) { background: #892236; }
+.danger:disabled { opacity: .65; }
 .bookings-card { padding: 3px 16px; }
 .booking-row { display: flex; gap: 10px; align-items: center; padding: 12px 0; }
 .booking-row + .booking-row { border-top: 1px solid var(--border); }

@@ -3,7 +3,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
@@ -97,8 +97,8 @@ class SuggestionFailure(ValueError):
 decision_adapter = TypeAdapter(Annotated[Proposal | Clarification, Field(discriminator="action")])
 tool_spec = {"type": "function", "function": {
     "name": "find_availability",
-    "description": "Read live availability for one complete interval and floor in Moscow time.",
-    "parameters": Lookup.model_json_schema(),
+    "description": "Read live availability for a fully specified interval, floor and office resource type in Moscow time.",
+    "parameters": SearchContext.model_json_schema(),
 }}
 CLARIFY = {
     "date": "На какую дату подобрать место? Можно написать «сегодня» или «завтра».",
@@ -107,51 +107,7 @@ CLARIFY = {
     "request": "Что вам нужно: рабочее место или переговорная? Напишите дату и время, и я проверю план.",
 }
 
-DATE_HINT = re.compile(
-    r"\b(?:сегодня|завтра|послезавтра|понедельник\w*|вторник\w*|сред[уаые]|четверг\w*|"
-    r"пятниц\w*|суббот\w*|воскресень\w*|январ\w*|феврал\w*|март\w*|апрел\w*|ма[йяе]|"
-    r"июн\w*|июл\w*|август\w*|сентябр\w*|октябр\w*|ноябр\w*|декабр\w*|"
-    r"через\s+(?:неделю|месяц|\S+\s+(?:дн\w*|недел\w*)))\b"
-    r"|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?\b",
-    re.IGNORECASE,
-)
-CLOCK = (
-    r"(?:[01]?\d|2[0-3])(?::[0-5]\d)?(?:\s+час(?:а|ов)?)?|"
-    r"час[ау]?|двух|два|тр[её]х|три|четыр[её]х|четыре|пяти|пять|шести|шесть|"
-    r"семи|семь|восьми|восемь|девяти|девять|десяти|десять|одиннадцати|одиннадцать|"
-    r"двенадцати|двенадцать|полудня|полдень"
-)
-INTERVAL_HINT = re.compile(
-    rf"\b(?<![\d\-.:])(?:{CLOCK})\s*(?:до\s+|по\s+|[–—-]\s*)(?:{CLOCK})\b(?![\d\-.:])"
-    rf"|\b(?:в|с)\s+(?:{CLOCK})\s+на\s+(?:полчаса|час|\d+\s*(?:минут\w*|час\w*)|\w+\s+час(?:а|ов))\b",
-    re.IGNORECASE,
-)
 NEW_SEARCH = re.compile(r"\b(?:новый запрос|новая бронь|новую бронь|забудь прошлый запрос|начн[её]м заново)\b", re.IGNORECASE)
-PARTIAL_TIME_HINT = re.compile(rf"\b(?:с|до|после|в)\s+(?:{CLOCK})\b|\bна\s+\d{{1,2}}:[0-5]\d\b", re.IGNORECASE)
-FLOOR_HINT = re.compile(r"\bэтаж\w*\b", re.IGNORECASE)
-ROOM_HINT = re.compile(r"\bпереговорн\w*\b", re.IGNORECASE)
-KIND_HINT = re.compile(r"\b(?:переговорн\w*|стол\w*|рабоч\w*\s+мест\w*)\b", re.IGNORECASE)
-ANY_DESK_HINT = re.compile(r"\b(?:люб\w*|без разницы)\s+(?:стол\w*|зон\w*|мест\w*)\b", re.IGNORECASE)
-ZONE_HINTS: tuple[tuple[DeskZone, re.Pattern], ...] = (
-    ("Тихая зона", re.compile(r"\bтих\w*\s+(?:[зх]он\w*|стол\w*|мест\w*)\b", re.IGNORECASE)),
-    ("Открытая зона", re.compile(r"\bоткрыт\w*\s+зон\w*\b", re.IGNORECASE)),
-    ("Командная зона", re.compile(r"\bкомандн\w*\s+зон\w*\b", re.IGNORECASE)),
-)
-
-
-def requested_zone(messages: list[str], previous: SearchContext | None) -> DeskZone | None:
-    for message in reversed(messages):
-        zones = {zone for zone, pattern in ZONE_HINTS if any(
-            not re.search(r"\bне\s+(?:(?:в|на)\s+)?$", message[:match.start()], re.IGNORECASE)
-            for match in pattern.finditer(message)
-        )}
-        if len(zones) == 1:
-            return zones.pop()
-        if zones or ANY_DESK_HINT.search(message) or ROOM_HINT.search(message) or any(
-            pattern.search(message) for _, pattern in ZONE_HINTS
-        ):
-            return None
-    return previous.zone if previous else None
 
 
 async def completion(client: httpx.AsyncClient, messages: list[dict], *, tools=False, with_tool_history=True):
@@ -199,43 +155,20 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
             if history[index].role == "user" and NEW_SEARCH.search(history[index].content):
                 history = history[index:]
                 break
-    user_messages = [message.content for message in history if message.role == "user"] + [request.message]
-    time_message = next((message for message in reversed(user_messages)
-                         if INTERVAL_HINT.search(message) or PARTIAL_TIME_HINT.search(message)), None)
-    has_date = previous is not None or any(DATE_HINT.search(message) for message in user_messages)
-    has_interval = bool(INTERVAL_HINT.search(time_message)) if time_message else previous is not None
-    if not has_date or not has_interval:
-        missing = "time" if has_date else "date" if has_interval else "both"
-        return ChatReply(message=CLARIFY[missing], search_context=previous)
-
-    zone = requested_zone(user_messages, previous)
-    inherited = {}
-    if previous:
-        if not DATE_HINT.search(request.message):
-            inherited["date"] = previous.date
-        if not INTERVAL_HINT.search(request.message):
-            inherited.update(start=previous.start, end=previous.end)
-        if not FLOOR_HINT.search(request.message):
-            inherited["floor_id"] = previous.floor_id
-        if not KIND_HINT.search(request.message) and not zone:
-            inherited["kind"] = previous.kind
-    if zone:
-        resource_request = next((message for message in reversed(user_messages)
-                                 if KIND_HINT.search(message) or requested_zone([message], None)), "")
-        inherited["kind"] = "room" if ROOM_HINT.search(resource_request) else "desk"
-
     today = datetime.now(MOSCOW).date()
     instructions = f"""You are Mesta's office booking assistant. Today in Europe/Moscow is {today};
     tomorrow is {today + timedelta(days=1)}. Weeks start Monday. Use Moscow local dates/times.
-    Default floor is {request.floor_id} unless the user explicitly asks for another of floors 1 and 2.
+    For a new search, default to floor {request.floor_id} unless the user asks for floor 1 or 2.
     This is an ongoing search. After a suggestion, treat follow-ups as edits to the current request.
     Keep the previous user's date, interval, floor, kind, capacity and zone unless the user changes them.
     The latest explicit detail wins. Use the user's words for requirements, not previous assistant suggestions.
-    Search fields fixed by the app for this turn: {json.dumps(inherited)}. Use them exactly when supplied.
-    A request for one place in an office zone means a desk. Desk zone for this turn: {zone or 'unspecified'}.
-    Never book or cancel. For a desk ('desk') or room ('room') with known date AND start/end,
-    call find_availability once. Never infer missing times, all-day or business-hours ranges;
-    both endpoints (or a start and duration) must come from the user's request. Don't invent tool results.
+    Last lookup: {previous.model_dump_json() if previous else 'none'}. Reuse its fields unless the user changes them.
+    Understand natural Russian, including words out of order, typos and details split across messages.
+    For example, «до 11 утра, стол тихий на завтра, начало в 9 утра» means 09:00 to 11:00 tomorrow.
+    A request for one place in an office zone means a desk. For a requested desk zone, set the exact zone from the schema.
+    Never book or cancel. Call find_availability once only with a known date and full interval in the user's context.
+    Both endpoints (or a start and duration) must be grounded in the user's messages or an unchanged last lookup.
+    A date or a part of day by itself is insufficient. Never guess working hours or an all-day range.
     Without enough details, return just JSON {{"action":"clarify","missing":"date|time|both|request"}}
     (choose one value). After the tool result, pick an appropriate resource for the request only from
     the result. Respect capacity and preferences. Return only JSON with action='propose', resource_id,
@@ -256,8 +189,7 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
             return ChatReply(message=CLARIFY[decision.missing], search_context=previous)
         if any(call["function"]["name"] != "find_availability" for call in calls):
             raise SuggestionFailure("unexpected_tool_name")
-        lookups = [Lookup.model_validate({**Lookup.model_validate_json(call["function"]["arguments"]).model_dump(),
-                                         **inherited}) for call in calls]
+        lookups = [SearchContext.model_validate_json(call["function"]["arguments"]) for call in calls]
         index = 0
         if any(lookup != lookups[0] for lookup in lookups[1:]):
             # Resolve competing model-generated scopes without running several MCP calls.
@@ -277,9 +209,15 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
             logger.info("Suggestion resolved competing lookups: stage=model_lookup tool_calls=%d", len(calls))
         elif len(calls) > 1:
             logger.info("Suggestion lookup deduplicated: stage=model_lookup tool_calls=%d", len(calls))
-        call, query = calls[index], lookups[index]
-        call = {**call, "function": {**call["function"], "arguments": query.model_dump_json()}}
-        search_context = SearchContext(**query.model_dump(), zone=zone)
+        call, search_context = calls[index], lookups[index]
+        zone = search_context.zone
+        query = Lookup.model_validate(search_context.model_dump(exclude={"zone"}))
+        try:
+            date.fromisoformat(query.date)
+        except ValueError:
+            return ChatReply(message=CLARIFY["date"], search_context=previous)
+        if query.start >= query.end:
+            return ChatReply(message=CLARIFY["time"], search_context=previous)
         tool_call_id = call["id"]
         progress.stage = "mcp"
         available = await live_availability(query)
