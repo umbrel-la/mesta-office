@@ -29,7 +29,10 @@ def model(monkeypatch, resource="A-03", end="15:00", extra_end=None, chosen_inde
         if tools:
             ends = [slot["end"]] if extra_end is None else [slot["end"], extra_end]
             return {"tool_calls": [{"id": f"tool_{index}", "type": "function", "function": {
-                "name": "find_availability", "arguments": json.dumps({**slot, "end": lookup_end, "kind": "desk"}),
+                "name": "find_availability", "arguments": json.dumps({
+                    **slot, "end": lookup_end, "kind": "desk",
+                    "date_source": TEST_DAY, "start_source": "с 14", "end_source": "до 15",
+                }),
             }} for index, lookup_end in enumerate(ends)]}
         calls = args[1][-2]["tool_calls"]
         assert len(calls) == 1 and calls[0]["id"] == args[1][-1]["tool_call_id"]
@@ -174,6 +177,8 @@ def test_full_session_refines_suggestion_without_repeating_date_and_time(chat_en
                 "name": "find_availability", "arguments": json.dumps({
                     "floor_id": 1, "date": TEST_DAY, "start": "09:00",
                     "end": "11:00", "kind": "desk", "zone": "Тихая зона",
+                    "date_source": TEST_DAY, "start_source": "девять утра" if "девять" in template else "9 утра",
+                    "end_source": "одиннадцати утра" if "одиннадцати" in template else "11 утра",
                 }),
             }}]}
         found = json.loads(messages[-1]["content"])
@@ -217,3 +222,23 @@ def test_model_slot_must_be_valid_before_mcp(chat_env, monkeypatch, day, end, mi
     result = ask()
     assert result.status_code == 200
     assert result.json()["message"] == chat.CLARIFY[missing]
+
+
+def test_model_cannot_substitute_office_hours_for_missing_interval(chat_env, monkeypatch):
+    async def interpret(*args, **kwargs):
+        return {"tool_calls": [{"id": "lookup", "type": "function", "function": {
+            "name": "find_availability", "arguments": json.dumps({
+                "floor_id": 1, "date": TEST_DAY, "start": "09:00", "end": "18:00", "kind": "desk",
+                "date_source": "завтра", "start_source": "09:00", "end_source": "18:00",
+            }),
+        }}]}
+
+    async def no_lookup(*args):
+        pytest.fail("Guessed availability must not reach MCP")
+
+    monkeypatch.setattr(chat, "completion", interpret)
+    monkeypatch.setattr(chat, "live_availability", no_lookup)
+    response = ask("Нужен стол в тихой зоне завтра")
+    assert response.status_code == 200
+    assert response.json()["message"] == chat.CLARIFY["time"]
+    assert response.json()["proposal"] is None

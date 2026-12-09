@@ -45,6 +45,12 @@ class SearchContext(Lookup):
     zone: DeskZone | None = None
 
 
+class GroundedLookup(SearchContext):
+    date_source: str | None = Field(default=None, max_length=1000)
+    start_source: str | None = Field(default=None, max_length=1000)
+    end_source: str | None = Field(default=None, max_length=1000)
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=1000)
     floor_id: Literal[1, 2]
@@ -98,7 +104,7 @@ decision_adapter = TypeAdapter(Annotated[Proposal | Clarification, Field(discrim
 tool_spec = {"type": "function", "function": {
     "name": "find_availability",
     "description": "Read live availability for a fully specified interval, floor and office resource type in Moscow time.",
-    "parameters": SearchContext.model_json_schema(),
+    "parameters": GroundedLookup.model_json_schema(),
 }}
 CLARIFY = {
     "date": "На какую дату подобрать место? Можно написать «сегодня» или «завтра».",
@@ -107,7 +113,30 @@ CLARIFY = {
     "request": "Что вам нужно: рабочее место или переговорная? Напишите дату и время, и я проверю план.",
 }
 
-NEW_SEARCH = re.compile(r"\b(?:новый запрос|новая бронь|новую бронь|забудь прошлый запрос|начн[её]м заново)\b", re.IGNORECASE)
+NEW_SEARCH = re.compile(r"^\s*(?:новый запрос|забудь прошлый запрос|начн[её]м заново)\b", re.IGNORECASE)
+
+
+def missing_lookup_details(lookup: GroundedLookup, previous: SearchContext | None,
+                           user_messages: list[str]) -> Literal["date", "time", "both"] | None:
+    def normalize(text: str) -> str:
+        return " ".join(text.casefold().split())
+
+    messages = [normalize(message) for message in user_messages]
+    sources = {field: normalize(getattr(lookup, f"{field}_source") or "") for field in ("date", "start", "end")}
+    excerpts = tuple(sources.values())
+
+    def supported(field: str) -> bool:
+        if previous is not None and getattr(lookup, field) == getattr(previous, field):
+            return True
+        source = sources[field]
+        return (any(character.isalnum() for character in source) and excerpts.count(source) == 1
+                and any(source in message for message in messages))
+
+    has_date = supported("date")
+    has_time = supported("start") and supported("end")
+    if not has_date or not has_time:
+        return "time" if has_date else "date" if has_time else "both"
+    return None
 
 
 async def completion(client: httpx.AsyncClient, messages: list[dict], *, tools=False, with_tool_history=True):
@@ -169,6 +198,10 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
     Never book or cancel. Call find_availability once only with a known date and full interval in the user's context.
     Both endpoints (or a start and duration) must be grounded in the user's messages or an unchanged last lookup.
     A date or a part of day by itself is insufficient. Never guess working hours or an all-day range.
+    In a tool call, provide date_source, start_source and end_source as distinct short verbatim excerpts of user messages.
+    Use a quoted duration as end_source when it determines the end. Use null for a field kept from the last lookup.
+    Excerpts must be from the user's actual messages. Do not copy times from these instructions or assistant replies.
+    «Нужен стол завтра» must be a clarification with missing='time'. «Завтра с девяти утра» also needs an end or duration.
     Without enough details, return just JSON {{"action":"clarify","missing":"date|time|both|request"}}
     (choose one value). After the tool result, pick an appropriate resource for the request only from
     the result. Respect capacity and preferences. Return only JSON with action='propose', resource_id,
@@ -189,7 +222,9 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
             return ChatReply(message=CLARIFY[decision.missing], search_context=previous)
         if any(call["function"]["name"] != "find_availability" for call in calls):
             raise SuggestionFailure("unexpected_tool_name")
-        lookups = [SearchContext.model_validate_json(call["function"]["arguments"]) for call in calls]
+        grounded = [GroundedLookup.model_validate_json(call["function"]["arguments"]) for call in calls]
+        lookups = [SearchContext.model_validate(lookup.model_dump(include=set(SearchContext.model_fields)))
+                   for lookup in grounded]
         index = 0
         if any(lookup != lookups[0] for lookup in lookups[1:]):
             # Resolve competing model-generated scopes without running several MCP calls.
@@ -218,6 +253,10 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
             return ChatReply(message=CLARIFY["date"], search_context=previous)
         if query.start >= query.end:
             return ChatReply(message=CLARIFY["time"], search_context=previous)
+        user_messages = [message.content for message in history if message.role == "user"] + [request.message]
+        missing = missing_lookup_details(grounded[index], previous, user_messages)
+        if missing:
+            return ChatReply(message=CLARIFY[missing], search_context=previous)
         tool_call_id = call["id"]
         progress.stage = "mcp"
         available = await live_availability(query)
