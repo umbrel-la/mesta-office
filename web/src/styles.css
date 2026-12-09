@@ -25,7 +25,6 @@ button svg, dt svg { flex: 0 0 auto; }
 .site-header { background: var(--surface); border-bottom: 1px solid var(--border); }
 .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 72px; max-width: 1376px; margin: 0 auto; padding: 0 44px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; border: 0; background: transparent; padding: 0; font-size: 27px; line-height: 1; letter-spacing: -.085em; color: var(--ink); font-weight: 850; }
-.brand-dot { color: var(--accent); }
 .bar nav { display: flex; align-items: center; gap: 6px; }
 .bar nav button { display: flex; align-items: center; gap: 8px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); padding: 10px 13px; font-weight: 750; font-size: 13px; white-space: nowrap; }
 .bar nav button[aria-current], .bar nav button:hover { background: var(--soft); color: var(--accent-dark); }
@@ -99,7 +98,7 @@ button svg, dt svg { flex: 0 0 auto; }
 .swatch.mine { background: #e8efff; border-color: #7494d5; }
 .plan-footer > span { color: var(--muted); font-size: 10px; }
 
-.sidebar { display: grid; gap: 14px; }
+.sidebar { --content-inset: 15px; display: grid; gap: 14px; }
 .side-header { display: flex; align-items: center; gap: 10px; padding: 15px 16px; border-bottom: 1px solid var(--border); }
 .side-header h2 { font-size: 16px; }
 .side-header p { font-size: 11px; }
@@ -109,7 +108,7 @@ button svg, dt svg { flex: 0 0 auto; }
 .selection-empty { margin: 13px 15px 15px; padding: 13px 13px 12px; min-height: 86px; border: 1px dashed #dcd4ee; border-radius: 9px; background: #fcfbff; display: flex; align-items: center; flex-direction: column; justify-content: center; gap: 6px; text-align: center; color: var(--muted); }
 .selection-empty svg { color: #8a75c8; }
 .selection-empty p { font-size: 12px; line-height: 1.45; }
-.selection-details { padding: 13px 15px 15px; }
+.selection-details { padding: 13px var(--content-inset) 15px; }
 .selection-title { display: flex; align-items: center; justify-content: space-between; }
 .selection-title h3 { font-weight: 850; font-size: 21px; letter-spacing: -.04em; }
 .selection-title button, .notice button { display: grid; place-items: center; background: transparent; color: inherit; border: 0; border-radius: 6px; padding: 5px; }
@@ -123,11 +122,11 @@ button svg, dt svg { flex: 0 0 auto; }
 .primary { background: var(--accent); color: #fff; }
 .primary:hover:not(:disabled) { background: var(--accent-dark); }
 .primary:disabled { opacity: .65; }
-.selection-details .primary { width: 100%; min-height: 36px; }
+.booking-action { width: 100%; min-height: 42px; }
 .secondary { background: #fff; color: #574985; border-color: #ddd5ed; }
 .secondary:hover:not(:disabled) { background: var(--soft); }
 
-.chat-body { padding: 13px 14px; }
+.chat-body { padding: 13px var(--content-inset); }
 .transcript { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; max-height: 213px; overflow: auto; padding-right: 4px; scrollbar-width: thin; scrollbar-color: #c9c1db transparent; }
 .bubble { display: flex; align-items: center; gap: 6px; padding: 9px 10px; font-size: 12px; line-height: 1.45; border-radius: 9px; max-width: 96%; overflow-wrap: anywhere; white-space: pre-wrap; }
 .bubble.assistant { background: #f4f4f8; color: #45415a; border-bottom-left-radius: 2px; }
@@ -141,10 +140,10 @@ button svg, dt svg { flex: 0 0 auto; }
 .chat-form input::placeholder { color: #77718a; }
 .chat-form button { display: grid; place-items: center; flex: 0 0 auto; width: 30px; height: 29px; padding: 0; background: var(--accent); color: #fff; border: 0; border-radius: 6px; }
 .chat-form button:disabled { background: #e9e2fb; color: #716294; }
-.chat-offer { display: grid; gap: 6px; margin-top: 12px; padding: 11px; border: 1px solid #ded5f2; border-radius: 10px; background: #fbfaff; }
+.chat-offer { display: grid; gap: 8px; margin-top: 12px; }
+.chat-offer-details { display: grid; gap: 5px; padding: 10px; border-radius: 8px; background: #f7f5fd; }
 .chat-offer h3 { font-size: 14px; font-weight: 850; }
 .chat-offer p, .chat-hint { font-size: 12px; line-height: 1.4; color: var(--muted); }
-.chat-offer button { min-height: 42px; margin-top: 3px; }
 .chat-hint { margin-top: 8px; }
 
 .notice { display: flex; gap: 9px; align-items: center; padding: 9px 12px; margin: 0 0 12px; border-radius: 9px; font-size: 13px; font-weight: 800; }

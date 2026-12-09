@@ -1,4 +1,4 @@
-import { ArrowUpRight, CalendarDays, Check, CircleAlert, Clock3, DoorOpen, LayoutGrid, LoaderCircle,
+import { ArrowUpRight, CalendarCheck, CalendarDays, Check, CircleAlert, Clock3, DoorOpen, LayoutGrid, LoaderCircle,
   MapPin, MousePointer2, RefreshCw, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError, formatDay, slotKey, todayInMoscow, type Booking, type Floor,
@@ -235,7 +235,7 @@ export function App() {
     <header className="site-header">
       <div className="bar">
         <button type="button" className="brand" onClick={() => setView('plan')} aria-label="Места — на план офиса">
-          <img src="/mesta.svg" alt="" width="38" height="38" /> <span>места<span className="brand-dot">.</span></span>
+          <img src="/mesta.svg" alt="" width="38" height="38" /> <span>места</span>
         </button>
         <nav aria-label="Разделы приложения">
           <button type="button" aria-current={view === 'plan' ? 'page' : undefined} onClick={() => setView('plan')}><LayoutGrid size={16} /> План офиса</button>
@@ -330,8 +330,8 @@ export function App() {
               {selected.via === 'chat' && <span className="proposal-tag">Предложение помощника</span>}
               <dl><div><dt><CalendarDays size={15} /> Дата</dt><dd>{formatDay(selected.proposal.date)}</dd></div>
                 <div><dt><Clock3 size={15} /> Время</dt><dd>{selected.proposal.start}–{selected.proposal.end} МСК</dd></div></dl>
-              <button className="primary" type="button" disabled={Boolean(mutation)} onClick={() => void confirm()}>
-                {mutation === 'confirm' ? <><LoaderCircle size={16} className="spin" /> Сохраняем бронь…</> : <>Забронировать <ArrowUpRight size={17} /></>}
+              <button className="primary booking-action" type="button" disabled={Boolean(mutation)} onClick={() => void confirm()}>
+                {mutation === 'confirm' ? <><LoaderCircle size={16} className="spin" /> Сохраняем бронь…</> : <><CalendarCheck size={16} /> Забронировать</>}
               </button>
             </div> : <div className="selection-empty">
               <MousePointer2 size={23} />

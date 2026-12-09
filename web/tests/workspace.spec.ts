@@ -13,6 +13,7 @@ async function myBookings(page: Page) {
 async function openPlan(page: Page) {
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1, name: 'Бронирование рабочего места', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Места — на план офиса' })).toHaveText('места')
   await expect(page.getByText('ПРОСТРАНСТВО ДЛЯ РАБОТЫ')).toHaveCount(0)
   await expect(page.getByText(/Свободно \d+ из 11/)).toBeVisible()
 }
@@ -189,6 +190,9 @@ test('на телефоне чат подтверждает своё предл�
   await expect(card.getByText('Облако', { exact: true })).toBeVisible()
   const offer = page.getByRole('region', { name: 'Предложение для бронирования' })
   const chatConfirm = offer.getByRole('button', { name: 'Забронировать' })
+  const planButton = await confirm.boundingBox()
+  expect(planButton).not.toBeNull()
+  expect(await chatConfirm.boundingBox()).toMatchObject({ x: planButton!.x, width: planButton!.width, height: planButton!.height })
   await expect(chatConfirm).toBeInViewport({ ratio: 1 })
   await page.reload()
   await expect(page.getByText(/Свободно \d+ из 11/)).toBeVisible()

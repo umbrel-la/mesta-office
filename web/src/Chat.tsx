@@ -105,9 +105,11 @@ export function Chat({ floor, busy, confirming, offer, notice, onSearch, onPropo
         <button type="button" disabled={busy || pending} onClick={() => void send('Найди тихий стол сегодня с 10:00 до 11:00')}>Стол в тихой зоне ↗</button>
       </div>}
       {offer && <section className="chat-offer" aria-label="Предложение для бронирования" ref={offerCard}>
-        <h3>{offer.name ?? `Место ${offer.proposal.resource_id}`}</h3>
-        <p>{formatDay(offer.proposal.date)} · {offer.proposal.start}–{offer.proposal.end} МСК · {offer.proposal.floor_id} этаж</p>
-        <button type="button" className="primary" disabled={busy || pending}
+        <div className="chat-offer-details">
+          <h3>{offer.name ?? `Место ${offer.proposal.resource_id}`}</h3>
+          <p>{formatDay(offer.proposal.date)} · {offer.proposal.start}–{offer.proposal.end} МСК · {offer.proposal.floor_id} этаж</p>
+        </div>
+        <button type="button" className="primary booking-action" disabled={busy || pending}
           onClick={() => { setConfirmationHint(false); onConfirm() }}>
           {confirming ? <><LoaderCircle size={16} className="spin" /> Сохраняем бронь…</> : <><CalendarCheck size={16} /> Забронировать</>}
         </button>
