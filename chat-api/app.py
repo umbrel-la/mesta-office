@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
@@ -11,7 +12,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Response
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 app = FastAPI(title="Mesta Chat API")
 logger = logging.getLogger(__name__)
@@ -68,6 +69,15 @@ class Clarification(BaseModel):
 class ChatReply(BaseModel):
     message: str
     proposal: Proposal | None = None
+
+
+@dataclass
+class SuggestionProgress:
+    stage: str = "configuration"
+
+
+class SuggestionFailure(ValueError):
+    """Only raise with an internal reason code, never with upstream data."""
 
 
 decision_adapter = TypeAdapter(Annotated[Proposal | Clarification, Field(discriminator="action")])
@@ -128,15 +138,17 @@ async def live_availability(query: Lookup) -> Availability:
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
                 result = await session.call_tool("find_availability", query.model_dump())
-    if result.isError or result.structuredContent is None:
-        raise ValueError("MCP availability unavailable")
+    if result.isError:
+        raise SuggestionFailure("mcp_tool_error")
+    if result.structuredContent is None:
+        raise SuggestionFailure("mcp_missing_structured_content")
     available = Availability.model_validate(result.structuredContent)
     if available.model_dump(exclude={"resources"}) != query.model_dump():
-        raise ValueError("MCP returned another interval or floor")
+        raise SuggestionFailure("mcp_scope_mismatch")
     return available
 
 
-async def suggest(request: ChatRequest, key: str) -> ChatReply:
+async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) -> ChatReply:
     # A date alone is not a business-hours or an all-day request. Only carry
     # unresolved user input across a clarification turn, not an earlier search.
     context = [request.message]
@@ -169,34 +181,41 @@ async def suggest(request: ChatRequest, key: str) -> ChatReply:
     messages = [{"role": "system", "content": instructions},
                 *(message.model_dump() for message in request.history),
                 {"role": "user", "content": request.message}]
+    progress.stage = "model_lookup"
     async with httpx.AsyncClient(headers={"Authorization": f"Bearer {key}"}, timeout=18) as client:
         reply = await completion(client, messages, tools=True)
         calls = reply.get("tool_calls") or []
         if not calls:
             decision = decision_adapter.validate_json(reply["content"])
             if not isinstance(decision, Clarification):
-                raise ValueError("Model proposed a resource without an MCP lookup")
+                raise SuggestionFailure("proposal_without_lookup")
             return ChatReply(message=CLARIFY[decision.missing])
-        if len(calls) != 1 or calls[0]["function"]["name"] != "find_availability":
-            raise ValueError("Unexpected model tool call")
+        if len(calls) != 1:
+            raise SuggestionFailure("unexpected_tool_count")
         call = calls[0]
+        if call["function"]["name"] != "find_availability":
+            raise SuggestionFailure("unexpected_tool_name")
         query = Lookup.model_validate_json(call["function"]["arguments"])
+        tool_call_id = call["id"]
+        progress.stage = "mcp"
         available = await live_availability(query)
         if not available.resources:
             return ChatReply(message="На выбранном этаже нет свободных мест этого типа на весь интервал. Проверим другое время или этаж?")
         messages.extend([
             {"role": "assistant", "content": reply.get("content"), "tool_calls": calls},
-            {"role": "tool", "tool_call_id": call["id"], "content": available.model_dump_json()},
+            {"role": "tool", "tool_call_id": tool_call_id, "content": available.model_dump_json()},
         ])
+        progress.stage = "model_proposal"
         reply = await completion(client, messages)
     decision = decision_adapter.validate_json(reply["content"])
+    progress.stage = "proposal_validation"
     if isinstance(decision, Clarification):
         return ChatReply(message="Среди свободных вариантов нет подходящего. Попробуем другой интервал или этаж?")
     if decision.model_dump(exclude={"action", "resource_id"}) != query.model_dump(exclude={"kind"}):
-        raise ValueError("Model changed the slot after lookup")
+        raise SuggestionFailure("proposal_slot_mismatch")
     selected = next((resource for resource in available.resources if resource.id == decision.resource_id), None)
     if selected is None:
-        raise ValueError("Model proposed a resource absent from the MCP response")
+        raise SuggestionFailure("proposal_resource_mismatch")
     return ChatReply(message=f"Нашёл подходящий вариант: «{selected.name}», этаж {decision.floor_id}. "
                              "Проверьте детали на плане и подтвердите бронь.", proposal=decision)
 
@@ -209,15 +228,24 @@ def health():
 @app.post("/api/chat/suggestions", response_model=ChatReply)
 async def chat(request: ChatRequest, response: Response):
     response.headers["Cache-Control"] = "no-store"
+    progress = SuggestionProgress()
     try:
-        key = os.environ["OPENROUTER_API_KEY"]
+        key = os.getenv("OPENROUTER_API_KEY")
         if not key:
-            raise ValueError("Model key missing")
+            raise SuggestionFailure("missing_model_key")
         with anyio.fail_after(42):
-            return await suggest(request, key)
+            return await suggest(request, key, progress)
     except Exception as exc:
+        # The MCP transport can wrap an upstream exception in task groups.
+        while isinstance(exc, ExceptionGroup) and len(exc.exceptions) == 1:
+            exc = exc.exceptions[0]
+        reason = type(exc).__name__
         if isinstance(exc, httpx.HTTPStatusError):
-            logger.warning("Upstream status: %d", exc.response.status_code)
-        else:
-            logger.warning("Suggestion failed: %s", type(exc).__name__)
+            reason = f"upstream_http_{exc.response.status_code}"
+        elif isinstance(exc, ValidationError):
+            codes = {error["type"] for error in exc.errors(include_input=False, include_context=False, include_url=False)}
+            reason = "invalid_schema:" + ",".join(sorted(codes))
+        elif isinstance(exc, SuggestionFailure):
+            reason = str(exc)
+        logger.warning("Suggestion failed: stage=%s reason=%s", progress.stage, reason)
         raise HTTPException(503, "suggestion_unavailable") from None

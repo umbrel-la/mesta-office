@@ -57,20 +57,24 @@ def test_real_mcp_is_read_only_until_confirmation(chat_env, monkeypatch, guests,
     assert confirm(first, resource=proposal["resource_id"], start=proposal["start"], end=proposal["end"]).status_code == 201
 
 
-@pytest.mark.parametrize(("resource", "end"), [("A-01", "15:00"), ("A-03", "15:30")])
-def test_refuse_proposal_that_disagrees_with_mcp(chat_env, monkeypatch, guests, db, resource, end):
+@pytest.mark.parametrize(("resource", "end", "reason"), [
+    ("A-01", "15:00", "proposal_resource_mismatch"), ("A-03", "15:30", "proposal_slot_mismatch"),
+])
+def test_refuse_proposal_that_disagrees_with_mcp(chat_env, monkeypatch, guests, db, caplog, resource, end, reason):
     first, second = guests
     assert confirm(second, start="14:00", end="15:00").status_code == 201
     model(monkeypatch, resource, end)
     assert ask().status_code == 503
+    assert f"stage=proposal_validation reason={reason}" in caplog.text
     assert first.get("/bookings").json() == [] and active_count(db, "A-03") == 0
 
 
-def test_unavailable_mcp_leaves_booking_api_working(chat_env, monkeypatch, guests, db):
+def test_unavailable_mcp_leaves_booking_api_working(chat_env, monkeypatch, guests, db, caplog):
     first, _ = guests
     model(monkeypatch)
     monkeypatch.setenv("MCP_TOKEN", "incorrect")
     assert ask().status_code == 503
+    assert "stage=mcp reason=upstream_http_401" in caplog.text
     assert first.get("/bookings").json() == []
     booking = confirm(first).json()
     assert first.delete(f"/bookings/{booking['id']}").status_code == 204
@@ -81,6 +85,27 @@ def test_missing_model_key_gracefully_errors(chat_env, monkeypatch, guests, db):
     monkeypatch.delenv("OPENROUTER_API_KEY")
     assert ask().status_code == 503
     assert guests[0].get("/bookings").json() == []
+
+
+@pytest.mark.parametrize(("action", "reason"), [
+    ("clarify", "invalid_schema:literal_error"), ("propose", "proposal_without_lookup"),
+])
+def test_log_model_lookup_failure_without_echoing_response(chat_env, monkeypatch, caplog, action, reason):
+    private_output = "example payload to keep out of logs"
+    decision = {"action": "clarify", "missing": private_output} if action == "clarify" else {
+        "action": "propose", "resource_id": private_output, "floor_id": 1,
+        "date": TEST_DAY, "start": "14:00", "end": "15:00",
+    }
+
+    async def malformed_model(*args, **kwargs):
+        return {"content": json.dumps(decision)}
+
+    monkeypatch.setattr(chat, "completion", malformed_model)
+    result = ask()
+    assert result.status_code == 503
+    assert result.json() == {"detail": "suggestion_unavailable"}
+    assert f"stage=model_lookup reason={reason}" in caplog.text
+    assert private_output not in caplog.text
 
 
 @pytest.mark.parametrize(("message", "missing"), [("Переговорная завтра", "time"),

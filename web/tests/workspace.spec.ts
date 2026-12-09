@@ -140,6 +140,28 @@ test('состояния плана: загрузка, ошибка, повто�
   await expect(page.getByText(/Свободно 0 из 11/)).toBeVisible()
 })
 
+test('на телефоне прокрутка открывает подтверждение с плана и из чата', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 560 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await openPlan(page)
+  const card = page.getByRole('region', { name: 'Выбранное место' })
+  const confirm = card.getByRole('button', { name: 'Забронировать' })
+  await expect(card).not.toBeInViewport()
+  await page.getByRole('button', { name: 'Стол A-01, Свободно' }).click()
+  await expect(confirm).toBeInViewport({ ratio: 1 })
+  await card.getByRole('button', { name: 'Снять выбор' }).click()
+
+  await page.route('**/api/chat/suggestions', route => route.fulfill({ json: {
+    message: 'Нашёл вариант: Облако.',
+    proposal: { date: '2098-12-10', start: '14:00', end: '15:00', floor_id: 2, resource_id: 'R-06' },
+  } }))
+  await page.getByRole('button', { name: /Переговорная завтра/ }).click()
+  await expect(card.getByText('Предложение помощника')).toBeVisible()
+  await expect(card.getByText('Облако', { exact: true })).toBeVisible()
+  await expect(confirm).toBeInViewport({ ratio: 1 })
+  expect(await myBookings(page)).toHaveLength(0)
+})
+
 test('реальный OpenRouter и MCP подбирают переговорную, пользователь её подтверждает', async ({ page }) => {
   test.skip(process.env.E2E_LIVE_AI !== '1', 'Требуются настроенные OpenRouter и MCP')
   await openPlan(page)

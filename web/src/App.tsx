@@ -25,6 +25,8 @@ export function App() {
   const [mutation, setMutation] = useState<string | null>(null)
   const activeMutation = useRef(false)
   const bookingsRequest = useRef(0)
+  const selectionCard = useRef<HTMLElement>(null)
+  const scrollToSelection = useRef(false)
 
   const planKey = slotKey(slot)
   const valid = Boolean(slot.date && slot.start && slot.end && slot.start < slot.end)
@@ -37,6 +39,18 @@ export function App() {
     : undefined
   const availableChoice = chosen?.status === 'free' ? chosen : undefined
   const activeCount = bookings.filter(booking => booking.status === 'active').length
+
+  useEffect(() => {
+    const card = selectionCard.current
+    if (!scrollToSelection.current || !availableChoice || view !== 'plan' || mutation || !card) return
+    scrollToSelection.current = false
+    // The workspace stacks the plan above the sidebar at this breakpoint.
+    if (!window.matchMedia('(max-width: 820px)').matches) return
+    const { top, bottom } = card.getBoundingClientRect()
+    if (top >= 0 && bottom <= window.innerHeight) return
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    card.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'instant' : 'smooth' })
+  }, [availableChoice, mutation, selected, view])
 
   const loadBookings = useCallback(async () => {
     const sequence = ++bookingsRequest.current
@@ -84,6 +98,7 @@ export function App() {
   function updateSlot(change: Partial<Slot>) {
     const next = { ...slot, ...change }
     if (slotKey(next) === planKey) return
+    scrollToSelection.current = false
     setSlot(next)
     setNotice(null)
     setSelected(selected && next.floor_id === slot.floor_id && next.date && next.start && next.end && next.start < next.end
@@ -93,6 +108,7 @@ export function App() {
 
   function select(resource: Resource) {
     if (!currentPlan || activeMutation.current || selected?.proposal.resource_id === resource.id) return
+    scrollToSelection.current = true
     setNotice(null)
     setSelected({ proposal: { ...slot, resource_id: resource.id }, key: crypto.randomUUID(), via: 'plan' })
   }
@@ -100,6 +116,7 @@ export function App() {
   function showProposal(proposal: Proposal) {
     const { resource_id, floor_id, date, start, end } = proposal
     const next = { floor_id, date, start, end }
+    scrollToSelection.current = true
     setSlot(next)
     setSelected(current => current?.proposal.resource_id === resource_id && slotKey(current.proposal) === slotKey(next)
       ? { ...current, via: 'chat' }
@@ -242,7 +259,7 @@ export function App() {
         </div>
 
         <aside className="sidebar">
-          <section className="card selection-card" aria-labelledby="selection-title" hidden={view !== 'plan'}>
+          <section ref={selectionCard} className="card selection-card" aria-labelledby="selection-title" hidden={view !== 'plan'}>
             <div className="side-header">
               <span className="side-icon"><MapPin size={20} /></span>
               <div><h2 id="selection-title">Выбранное место</h2><p>Детали бронирования</p></div>
