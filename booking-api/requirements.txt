@@ -1,0 +1,8 @@
+fastapi==0.166.0
+uvicorn==0.56.0
+SQLAlchemy==2.0.59
+psycopg[binary]==3.3.10
+alembic==1.20.1
+mcp==1.30.0
+itsdangerous==2.2.0
+tzdata==2026.6

@@ -1,0 +1,39 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: mesta
+      POSTGRES_PASSWORD: mesta_local
+      POSTGRES_DB: mesta
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mesta -d mesta"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  booking:
+    image: python:3.12-slim
+    working_dir: /app
+    volumes: ["./booking-api:/app:ro"]
+    ports: ["127.0.0.1:8001:8001"]
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgresql://mesta:mesta_local@db:5432/mesta
+      SESSION_SECRET: ${SESSION_SECRET:-local-compose-only-choose-a-new-secret}
+      MCP_TOKEN: ${MCP_TOKEN:-local-compose-mcp-token}
+    command: sh -c "pip install --disable-pip-version-check -r requirements.txt && alembic upgrade head && python seed.py && uvicorn app:app --host 0.0.0.0 --port 8001"
+  chat:
+    image: python:3.12-slim
+    working_dir: /app
+    volumes: ["./chat-api:/app:ro"]
+    ports: ["127.0.0.1:8002:8002"]
+    environment:
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openai/gpt-4.1-mini}
+      BOOKING_MCP_URL: http://booking:8001/mcp
+      MCP_TOKEN: ${MCP_TOKEN:-local-compose-mcp-token}
+    command: sh -c "pip install --disable-pip-version-check -r requirements.txt && uvicorn app:app --host 0.0.0.0 --port 8002"
+volumes:
+  pgdata:

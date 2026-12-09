@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "rewrites": [
+    { "source": "/api/booking/:path*", "destination": "https://mesta-office-booking.vercel.app/api/booking/:path*" },
+    { "source": "/api/chat/:path*", "destination": "https://mesta-office-chat.vercel.app/api/chat/:path*" }
+  ]
+}

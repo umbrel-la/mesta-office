@@ -1,0 +1,82 @@
+import asyncio
+import importlib.util
+import json
+
+import httpx
+import pytest
+
+from conftest import ROOT, TEST_DAY
+from test_booking import active_count, confirm
+
+spec = importlib.util.spec_from_file_location("mesta_chat", ROOT / "chat-api" / "app.py")
+chat = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(chat)
+
+
+@pytest.fixture
+def chat_env(monkeypatch, live):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "unit-test-no-provider-call")
+    monkeypatch.setenv("BOOKING_MCP_URL", live.url + "/mcp")
+    monkeypatch.setenv("MCP_TOKEN", live.env["MCP_TOKEN"])
+
+
+def model(monkeypatch, resource="A-03", end="15:00"):
+    slot = {"floor_id": 1, "date": TEST_DAY, "start": "14:00", "end": "15:00"}
+
+    async def mock_completion(*args, tools=False):
+        if tools:
+            return {"tool_calls": [{"id": "tool_1", "type": "function", "function": {
+                "name": "find_availability", "arguments": json.dumps({**slot, "kind": "desk"}),
+            }}]}
+        tool_message = json.loads(args[1][-1]["content"])
+        ids = [item["id"] for item in tool_message["resources"]]
+        assert "A-01" not in ids and "A-03" in ids
+        return {"content": json.dumps({**slot, "action": "propose", "resource_id": resource, "end": end})}
+
+    monkeypatch.setattr(chat, "completion", mock_completion)
+
+
+def ask():
+    async def request():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=chat.app),
+                                     base_url="http://chat") as client:
+            return await client.post("/api/chat/suggestions", json={"message": "Стол с 14 до 15", "floor_id": 1})
+    return asyncio.run(request())
+
+
+def test_real_mcp_is_read_only_until_confirmation(chat_env, monkeypatch, guests, db):
+    first, second = guests
+    assert confirm(second, start="14:00", end="15:00").status_code == 201
+    model(monkeypatch)
+    result = ask()
+    assert result.status_code == 200, result.text
+    proposal = result.json()["proposal"]
+    assert proposal["resource_id"] == "A-03"
+    assert first.get("/bookings").json() == [] and active_count(db, "A-03") == 0
+    assert confirm(first, resource=proposal["resource_id"], start=proposal["start"], end=proposal["end"]).status_code == 201
+
+
+@pytest.mark.parametrize(("resource", "end"), [("A-01", "15:00"), ("A-03", "15:30")])
+def test_refuse_proposal_that_disagrees_with_mcp(chat_env, monkeypatch, guests, db, resource, end):
+    first, second = guests
+    assert confirm(second, start="14:00", end="15:00").status_code == 201
+    model(monkeypatch, resource, end)
+    assert ask().status_code == 503
+    assert first.get("/bookings").json() == [] and active_count(db, "A-03") == 0
+
+
+def test_unavailable_mcp_leaves_booking_api_working(chat_env, monkeypatch, guests, db):
+    first, _ = guests
+    model(monkeypatch)
+    monkeypatch.setenv("MCP_TOKEN", "incorrect")
+    assert ask().status_code == 503
+    assert first.get("/bookings").json() == []
+    booking = confirm(first).json()
+    assert first.delete(f"/bookings/{booking['id']}").status_code == 204
+    assert active_count(db) == 0
+
+
+def test_missing_model_key_gracefully_errors(chat_env, monkeypatch, guests, db):
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    assert ask().status_code == 503
+    assert guests[0].get("/bookings").json() == []
