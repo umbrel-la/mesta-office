@@ -211,6 +211,7 @@ def test_model_slot_must_be_valid_before_mcp(chat_env, monkeypatch, day, end, mi
         return {"tool_calls": [{"id": "lookup", "type": "function", "function": {
             "name": "find_availability", "arguments": json.dumps({
                 "floor_id": 1, "date": day, "start": "14:00", "end": end, "kind": "desk",
+                "date_source": None, "start_source": None, "end_source": None,
             }),
         }}]}
 

@@ -12,7 +12,7 @@ async function myBookings(page: Page) {
 
 async function openPlan(page: Page) {
   await page.goto('/')
-  await expect(page.getByRole('heading', { level: 1, name: 'Бронирование офиса', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Бронирование рабочего места', exact: true })).toBeVisible()
   await expect(page.getByText('ПРОСТРАНСТВО ДЛЯ РАБОТЫ')).toHaveCount(0)
   await expect(page.getByText(/Свободно \d+ из 11/)).toBeVisible()
 }

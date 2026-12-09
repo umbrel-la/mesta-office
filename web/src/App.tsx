@@ -249,7 +249,7 @@ export function App() {
 
     <main className="page">
       <div className="intro">
-        <div><h1>{view === 'plan' ? 'Бронирование офиса' : 'Мои брони'}</h1>
+        <div><h1>{view === 'plan' ? 'Бронирование рабочего места' : 'Мои брони'}</h1>
           <p>{view === 'plan' ? 'Выберите рабочий стол или переговорную на плане офиса.' : 'Просматривайте и отменяйте брони из этого браузера.'}</p>
         </div>
         <span className="timezone"><Clock3 size={15} /> Москва, МСК (UTC+3)</span>

@@ -46,9 +46,9 @@ class SearchContext(Lookup):
 
 
 class GroundedLookup(SearchContext):
-    date_source: str | None = Field(default=None, max_length=1000)
-    start_source: str | None = Field(default=None, max_length=1000)
-    end_source: str | None = Field(default=None, max_length=1000)
+    date_source: str | None = Field(max_length=1000, description="Verbatim date phrase from a user message, such as 'на завтра'. Null only for an unchanged date from the last lookup.")
+    start_source: str | None = Field(max_length=1000, description="Verbatim start time phrase from a user message. Null only for an unchanged start from the last lookup.")
+    end_source: str | None = Field(max_length=1000, description="Verbatim end time or duration phrase from a user message. Null only for an unchanged end from the last lookup.")
 
 
 class ChatRequest(BaseModel):
@@ -122,7 +122,8 @@ def missing_lookup_details(lookup: GroundedLookup, previous: SearchContext | Non
         return " ".join(text.casefold().split())
 
     messages = [normalize(message) for message in user_messages]
-    sources = {field: normalize(getattr(lookup, f"{field}_source") or "") for field in ("date", "start", "end")}
+    sources = {field: normalize(getattr(lookup, f"{field}_source") or "").strip(' «»"“”.,;!?…')
+               for field in ("date", "start", "end")}
     excerpts = tuple(sources.values())
 
     def supported(field: str) -> bool:
@@ -193,7 +194,9 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
     The latest explicit detail wins. Use the user's words for requirements, not previous assistant suggestions.
     Last lookup: {previous.model_dump_json() if previous else 'none'}. Reuse its fields unless the user changes them.
     Understand natural Russian, including words out of order, typos and details split across messages.
-    For example, «до 11 утра, стол тихий на завтра, начало в 9 утра» means 09:00 to 11:00 tomorrow.
+    A date phrase is valid anywhere in the request, including at the end of a sentence about time.
+    For «до 11 утра, стол тихий на завтра, начало в 9 утра», use 09:00 to 11:00 tomorrow with
+    date_source='на завтра', start_source='в 9 утра', end_source='до 11 утра'.
     A request for one place in an office zone means a desk. For a requested desk zone, set the exact zone from the schema.
     Never book or cancel. Call find_availability once only with a known date and full interval in the user's context.
     Both endpoints (or a start and duration) must be grounded in the user's messages or an unchanged last lookup.
