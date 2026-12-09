@@ -12,7 +12,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 
 from contracts import Availability, Confirmation, FreeResource, Search, booking_json
 from storage import DatabaseNotConfigured, availability, make_engine
@@ -130,6 +130,27 @@ def my_bookings(request: Request):
         return [booking_json(row) for row in rows]
 
 
+def write_confirmation(params):
+    with make_engine().begin() as connection:
+        # Serialize replays of this confirmation, not reservations for the resource.
+        connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:scope, 0))"),
+                           {"scope": f"{params['owner']}:{params['key']}"})
+        previous = connection.execute(text(BOOKING_SELECT +
+            "WHERE b.owner_id = :owner AND b.confirmation_key = :key"), params).mappings().one_or_none()
+        if previous:
+            if (previous["resource_id"], previous["starts_at"], previous["ends_at"]) != (
+                    params["resource"], params["start"], params["end"]):
+                raise HTTPException(409, "confirmation_key_reused")
+            return booking_json(previous), 200
+        connection.execute(text("""
+            INSERT INTO deskbook.bookings
+                (id, owner_id, confirmation_key, resource_id, starts_at, ends_at)
+            VALUES (:id, :owner, :key, :resource, :start, :end)
+        """), params)
+        row = connection.execute(text(BOOKING_SELECT + "WHERE b.id = :id"), params).mappings().one()
+        return booking_json(row), 201
+
+
 @app.post("/api/booking/bookings", status_code=201)
 def confirm(request: Request, response: Response, selection: Confirmation,
             key: Annotated[UUID, Header(alias="Idempotency-Key")]):
@@ -137,32 +158,20 @@ def confirm(request: Request, response: Response, selection: Confirmation,
     start, end = selection.bounds
     params = {"owner": owner, "key": key, "resource": selection.resource_id,
               "start": start, "end": end, "id": uuid4()}
-    try:
-        with make_engine().begin() as connection:
-            # Serialize replays of this confirmation, not reservations for the resource.
-            connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:scope, 0))"),
-                               {"scope": f"{owner}:{key}"})
-            previous = connection.execute(text(BOOKING_SELECT +
-                "WHERE b.owner_id = :owner AND b.confirmation_key = :key"), params).mappings().one_or_none()
-            if previous:
-                if (previous["resource_id"], previous["starts_at"], previous["ends_at"]) != (
-                        selection.resource_id, start, end):
-                    raise HTTPException(409, "confirmation_key_reused")
-                response.status_code = 200
-                return booking_json(previous)
-            connection.execute(text("""
-                INSERT INTO deskbook.bookings
-                    (id, owner_id, confirmation_key, resource_id, starts_at, ends_at)
-                VALUES (:id, :owner, :key, :resource, :start, :end)
-            """), params)
-            row = connection.execute(text(BOOKING_SELECT + "WHERE b.id = :id"), params).mappings().one()
-            return booking_json(row)
-    except IntegrityError as error:
-        if error.orig.sqlstate == "23P01":
-            raise HTTPException(409, "resource_taken") from None
-        if error.orig.sqlstate == "23503":
-            raise HTTPException(404, "resource_not_found") from None
-        raise
+    for attempt in range(2):
+        try:
+            booking, response.status_code = write_confirmation(params)
+            return booking
+        except IntegrityError as error:
+            if error.orig.sqlstate == "23P01":
+                raise HTTPException(409, "resource_taken") from None
+            if error.orig.sqlstate == "23503":
+                raise HTTPException(404, "resource_not_found") from None
+            raise
+        except OperationalError as error:
+            # A PostgreSQL deadlock aborts the transaction. Retry it once with the same key.
+            if attempt or getattr(error.orig, "sqlstate", None) != "40P01":
+                raise
 
 
 @app.delete("/api/booking/bookings/{booking_id}", status_code=204)

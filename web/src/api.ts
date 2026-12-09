@@ -11,7 +11,8 @@ export type Booking = Slot & {
 }
 export type Proposal = Slot & { resource_id: string }
 export type Message = { role: 'user' | 'assistant'; content: string }
-export type SearchContext = Slot & { kind: Kind; zone: string | null }
+export type SearchContext = { date: string | null; min_capacity?: number | null }
+  | (Slot & { kind: Kind; zone: string | null; min_capacity?: number | null })
 export type ChatReply = { message: string; proposal: Proposal | null; search_context?: SearchContext | null }
 
 export class ApiError extends Error {

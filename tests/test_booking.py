@@ -1,8 +1,14 @@
+import importlib
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4
 
-from conftest import TEST_DAY
+import pytest
+from fastapi import HTTPException, Response
+from psycopg.errors import DeadlockDetected
+from sqlalchemy.exc import OperationalError
+
+from conftest import BOOKING, TEST_DAY
 
 
 def confirm(client, resource="A-01", start="10:00", end="11:00", key=None, date=TEST_DAY):
@@ -76,6 +82,31 @@ def test_two_guests_compete_for_one_slot(guests, db):
     print(f"HTTP statuses={statuses}; active rows={count}")
     assert (statuses, count) == ([201, 409], 1)
     assert next(response for response in responses if response.status_code == 409).json()["detail"] == "resource_taken"
+
+
+def test_deadlock_retries_confirmation_and_returns_slot_conflict(monkeypatch, db_url, guests, db):
+    owner, _ = guests
+    assert confirm(owner).status_code == 201
+    monkeypatch.syspath_prepend(str(BOOKING))
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    booking = importlib.import_module("app")
+    monkeypatch.setattr(booking, "require_guest", lambda _: uuid4())
+    write = booking.write_confirmation
+    attempts = []
+
+    def write_after_deadlock(params):
+        attempts.append(params.copy())
+        if len(attempts) == 1:
+            raise OperationalError("INSERT", None, DeadlockDetected())
+        return write(params)
+
+    monkeypatch.setattr(booking, "write_confirmation", write_after_deadlock)
+    with pytest.raises(HTTPException) as conflict:
+        booking.confirm(None, Response(), booking.Confirmation(resource_id="A-01", date=TEST_DAY,
+                                                               start="10:00", end="11:00"), uuid4())
+    assert (conflict.value.status_code, conflict.value.detail) == (409, "resource_taken")
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert active_count(db) == 1
 
 
 def test_sequential_idempotency_and_payload_binding(guests, db):

@@ -39,23 +39,35 @@ class Lookup(Slot):
 
 
 DeskZone = Literal["Тихая зона", "Открытая зона", "Командная зона"]
+PartySize = Annotated[int, Field(ge=1)]
 
 
 class SearchContext(Lookup):
     zone: DeskZone | None = None
+    min_capacity: PartySize | None = None
+
+
+class PendingSearch(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    min_capacity: PartySize | None = None
+
+
+ChatContext = SearchContext | PendingSearch
 
 
 class GroundedLookup(SearchContext):
     date_source: str | None = Field(max_length=1000, description="Verbatim date phrase from a user message, such as 'на завтра'. Null only for an unchanged date from the last lookup.")
     start_source: str | None = Field(max_length=1000, description="Verbatim start time phrase from a user message. Null only for an unchanged start from the last lookup.")
     end_source: str | None = Field(max_length=1000, description="Verbatim end time or duration phrase from a user message. Null only for an unchanged end from the last lookup.")
+    capacity_source: str | None = Field(default=None, max_length=1000, description="Verbatim phrase for a new party size, such as '4 места'.")
 
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=1000)
     floor_id: Literal[1, 2]
     history: list[Message] = Field(default_factory=list)
-    search_context: SearchContext | None = None
+    search_context: ChatContext | None = None
 
 
 class FreeResource(BaseModel):
@@ -77,13 +89,17 @@ class Proposal(Slot):
 class Clarification(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["clarify"]
-    missing: Literal["date", "time", "both", "request"]
+    missing: Literal["date", "time", "both", "request", "multiple_desks"]
+    date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    date_source: str | None = Field(default=None, max_length=1000)
+    min_capacity: PartySize | None = None
+    capacity_source: str | None = Field(default=None, max_length=1000)
 
 
 class ChatReply(BaseModel):
     message: str
     proposal: Proposal | None = None
-    search_context: SearchContext | None = None
+    search_context: ChatContext | None = None
 
 
 class LookupChoice(BaseModel):
@@ -111,27 +127,55 @@ CLARIFY = {
     "time": "На какое время подобрать место? Укажите начало и конец, например 14:00–15:00.",
     "both": "На какую дату и интервал подобрать место? Например: завтра с 14:00 до 15:00.",
     "request": "Что вам нужно: рабочее место или переговорная? Напишите дату и время, и я проверю план.",
+    "multiple_desks": "За одно подтверждение можно забронировать один стол или одну переговорную. Подобрать переговорную на всех?",
 }
 
 NEW_SEARCH = re.compile(r"^\s*(?:новый запрос|забудь прошлый запрос|начн[её]м заново)\b", re.IGNORECASE)
 
 
-def missing_lookup_details(lookup: GroundedLookup, previous: SearchContext | None,
-                           user_messages: list[str]) -> Literal["date", "time", "both"] | None:
-    def normalize(text: str) -> str:
-        return " ".join(text.casefold().split())
+def normalize(text: str) -> str:
+    return " ".join(text.casefold().split())
 
-    messages = [normalize(message) for message in user_messages]
-    sources = {field: normalize(getattr(lookup, f"{field}_source") or "").strip(' «»"“”.,;!?…')
-               for field in ("date", "start", "end")}
+
+def excerpt(source: str | None) -> str:
+    return normalize(source or "").strip(' «»"“”.,;!?…')
+
+
+def supplied_by_user(source: str, user_messages: list[str]) -> bool:
+    return any(character.isalnum() for character in source) and any(source in message for message in user_messages)
+
+
+def requested_capacity(result: GroundedLookup | Clarification, previous: ChatContext | None, user_messages: list[str]):
+    remembered = previous.min_capacity if previous else None
+    if result.min_capacity is None:
+        return remembered
+    if remembered is None or supplied_by_user(excerpt(result.capacity_source), user_messages):
+        return result.min_capacity
+    return remembered
+
+
+def remember_request(result: GroundedLookup | Clarification, previous: ChatContext | None, user_messages: list[str]):
+    day = previous.date if previous else None
+    if result.date and supplied_by_user(excerpt(result.date_source), user_messages):
+        try:
+            day = date.fromisoformat(result.date).isoformat()
+        except ValueError:
+            pass
+    capacity = requested_capacity(result, previous, user_messages)
+    if isinstance(previous, SearchContext) and previous.date == day:
+        return previous.model_copy(update={"min_capacity": capacity})
+    return PendingSearch(date=day, min_capacity=capacity) if day or capacity else None
+
+def missing_lookup_details(lookup: GroundedLookup, previous: ChatContext | None,
+                           user_messages: list[str]) -> Literal["date", "time", "both"] | None:
+    sources = {field: excerpt(getattr(lookup, f"{field}_source")) for field in ("date", "start", "end")}
     excerpts = tuple(sources.values())
 
     def supported(field: str) -> bool:
-        if previous is not None and getattr(lookup, field) == getattr(previous, field):
+        if getattr(lookup, field) == getattr(previous, field, None):
             return True
         source = sources[field]
-        return (any(character.isalnum() for character in source) and excerpts.count(source) == 1
-                and any(source in message for message in messages))
+        return excerpts.count(source) == 1 and supplied_by_user(source, user_messages)
 
     has_date = supported("date")
     has_time = supported("start") and supported("end")
@@ -185,6 +229,7 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
             if history[index].role == "user" and NEW_SEARCH.search(history[index].content):
                 history = history[index:]
                 break
+    user_messages = [normalize(message.content) for message in history if message.role == "user"] + [normalize(request.message)]
     today = datetime.now(MOSCOW).date()
     instructions = f"""You are Mesta's office booking assistant. Today in Europe/Moscow is {today};
     tomorrow is {today + timedelta(days=1)}. Weeks start Monday. Use Moscow local dates/times.
@@ -192,21 +237,29 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
     This is an ongoing search. After a suggestion, treat follow-ups as edits to the current request.
     Keep the previous user's date, interval, floor, kind, capacity and zone unless the user changes them.
     The latest explicit detail wins. Use the user's words for requirements, not previous assistant suggestions.
-    Last lookup: {previous.model_dump_json() if previous else 'none'}. Reuse its fields unless the user changes them.
+    Known search details: {previous.model_dump_json() if previous else 'none'}. Reuse them unless the user changes them.
     Understand natural Russian, including words out of order, typos and details split across messages.
     A date phrase is valid anywhere in the request, including at the end of a sentence about time.
     For «до 11 утра, стол тихий на завтра, начало в 9 утра», use 09:00 to 11:00 tomorrow with
     date_source='на завтра', start_source='в 9 утра', end_source='до 11 утра'.
     A request for one place in an office zone means a desk. For a requested desk zone, set the exact zone from the schema.
+    A number of seats or people such as «4 места» means one meeting room (kind='room') with min_capacity=4.
+    Carry the party size across turns, including replies containing only a time. If the user explicitly wants several
+    separate desks, clarify with missing='multiple_desks'. When available rooms otherwise suit the request equally,
+    propose the smallest capacity that seats everyone.
     Never book or cancel. Call find_availability once only with a known date and full interval in the user's context.
     Both endpoints (or a start and duration) must be grounded in the user's messages or an unchanged last lookup.
     A date or a part of day by itself is insufficient. Never guess working hours or an all-day range.
     In a tool call, provide date_source, start_source and end_source as distinct short verbatim excerpts of user messages.
+    Quote the time expression alone when there is a typo in the words joining them. For «с 14 жо 15:30»,
+    interpret it as 14:00 to 15:30, with start_source='14' and end_source='15:30'.
     Use a quoted duration as end_source when it determines the end. Use null for a field kept from the last lookup.
     Excerpts must be from the user's actual messages. Do not copy times from these instructions or assistant replies.
     «Нужен стол завтра» must be a clarification with missing='time'. «Завтра с девяти утра» also needs an end or duration.
-    Without enough details, return just JSON {{"action":"clarify","missing":"date|time|both|request"}}
-    (choose one value). After the tool result, pick an appropriate resource for the request only from
+    Without enough details, return JSON with action='clarify' and missing='date', 'time', 'both', 'request' or 'multiple_desks'.
+    Include any known date and its verbatim date_source. Include any explicit min_capacity and its capacity_source.
+    For «завтра весь день 4 места», ask for the interval and include tomorrow's resolved date, date_source='завтра',
+    min_capacity=4 and capacity_source='4 места'. After the tool result, pick a resource only from
     the result. Respect capacity and preferences. Return only JSON with action='propose', resource_id,
     floor_id, date, start, end copied exactly from the result (resource_id is the resource's id).
     If none suits the user's needs, return {{"action":"clarify","missing":"request"}}.
@@ -222,7 +275,8 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
             decision = decision_adapter.validate_json(reply["content"])
             if not isinstance(decision, Clarification):
                 raise SuggestionFailure("proposal_without_lookup")
-            return ChatReply(message=CLARIFY[decision.missing], search_context=previous)
+            context = remember_request(decision, previous, user_messages)
+            return ChatReply(message=CLARIFY[decision.missing], search_context=context)
         if any(call["function"]["name"] != "find_availability" for call in calls):
             raise SuggestionFailure("unexpected_tool_name")
         grounded = [GroundedLookup.model_validate_json(call["function"]["arguments"]) for call in calls]
@@ -248,27 +302,40 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
         elif len(calls) > 1:
             logger.info("Suggestion lookup deduplicated: stage=model_lookup tool_calls=%d", len(calls))
         call, search_context = calls[index], lookups[index]
+        capacity = requested_capacity(grounded[index], previous, user_messages)
+        search_context = search_context.model_copy(update={"min_capacity": capacity})
+        if capacity and capacity > 1:
+            search_context = search_context.model_copy(update={"kind": "room", "zone": None})
         zone = search_context.zone
-        query = Lookup.model_validate(search_context.model_dump(exclude={"zone"}))
+        query = Lookup.model_validate(search_context.model_dump(exclude={"zone", "min_capacity"}))
         try:
             date.fromisoformat(query.date)
         except ValueError:
             return ChatReply(message=CLARIFY["date"], search_context=previous)
         if query.start >= query.end:
             return ChatReply(message=CLARIFY["time"], search_context=previous)
-        user_messages = [message.content for message in history if message.role == "user"] + [request.message]
         missing = missing_lookup_details(grounded[index], previous, user_messages)
         if missing:
-            return ChatReply(message=CLARIFY[missing], search_context=previous)
+            context = remember_request(grounded[index], previous, user_messages)
+            return ChatReply(message=CLARIFY[missing], search_context=context)
         tool_call_id = call["id"]
         progress.stage = "mcp"
         available = await live_availability(query)
-        if zone:
-            available.resources = [resource for resource in available.resources if resource.zone == zone]
+        if zone or capacity:
+            available.resources = [resource for resource in available.resources if (zone is None or resource.zone == zone)
+                                   and (capacity is None or resource.capacity >= capacity)]
+        if capacity and capacity > 1:
+            available.resources.sort(key=lambda resource: resource.capacity)
         if not available.resources:
-            message = (f"В зоне «{zone}» нет свободных мест этого типа на весь интервал. Проверим другое время или зону?"
-                       if zone else "На выбранном этаже нет свободных мест этого типа на весь интервал. Проверим другое время или этаж?")
+            if capacity and capacity > 1:
+                message = f"На этом этаже нет свободной переговорной для {capacity} человек на весь интервал. Проверим другое время или этаж?"
+            elif zone:
+                message = f"В зоне «{zone}» нет свободных мест этого типа на весь интервал. Проверим другое время или зону?"
+            else:
+                message = "На выбранном этаже нет свободных мест этого типа на весь интервал. Проверим другое время или этаж?"
             return ChatReply(message=message, search_context=search_context)
+        arguments = grounded[index].model_copy(update=search_context.model_dump()).model_dump_json()
+        call = {**call, "function": {**call["function"], "arguments": arguments}}
         messages.extend([
             {"role": "assistant", "content": reply.get("content"), "tool_calls": [call]},
             {"role": "tool", "tool_call_id": tool_call_id, "content": available.model_dump_json()},

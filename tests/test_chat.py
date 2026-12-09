@@ -170,7 +170,7 @@ def test_full_session_refines_suggestion_without_repeating_date_and_time(chat_en
     async def interpret(client, messages, *, tools=False, with_tool_history=True):
         if tools:
             if messages[-1]["content"].startswith("Новый запрос"):
-                assert len(messages) == 2 and "Last lookup: none" in messages[0]["content"]
+                assert len(messages) == 2 and "Known search details: none" in messages[0]["content"]
                 return {"content": json.dumps({"action": "clarify", "missing": "both"})}
             calls.append(messages.copy())
             return {"tool_calls": [{"id": "lookup", "type": "function", "function": {
@@ -243,3 +243,43 @@ def test_model_cannot_substitute_office_hours_for_missing_interval(chat_env, mon
     assert response.status_code == 200
     assert response.json()["message"] == chat.CLARIFY["time"]
     assert response.json()["proposal"] is None
+
+
+@pytest.mark.parametrize("capacity", [4, 9])
+def test_room_capacity_survives_time_clarification_and_typo(chat_env, monkeypatch, guests, db, capacity):
+    first = f"заброринкуй на {TEST_DAY} на весь день {capacity} места"
+    followup = "с 14 жо 15:30"
+
+    async def interpret(client, messages, *, tools=False, with_tool_history=True):
+        if tools and messages[-1]["content"] == first:
+            return {"content": json.dumps({"action": "clarify", "missing": "time", "date": TEST_DAY,
+                                           "date_source": TEST_DAY, "min_capacity": capacity,
+                                           "capacity_source": f"{capacity} места"})}
+        if tools:
+            return {"tool_calls": [{"id": "lookup", "type": "function", "function": {
+                "name": "find_availability", "arguments": json.dumps({
+                    "floor_id": 1, "date": TEST_DAY, "start": "14:00", "end": "15:30", "kind": "desk",
+                    "date_source": None, "start_source": "14", "end_source": "15:30", "min_capacity": 1,
+                }),
+            }}]}
+        found = json.loads(messages[-1]["content"])
+        assert found["kind"] == "room" and found["resources"][0]["id"] == "R-02"
+        assert all(resource["capacity"] >= capacity for resource in found["resources"])
+        return {"content": json.dumps({"action": "propose", "resource_id": "R-02",
+                                       **{field: found[field] for field in ("floor_id", "date", "start", "end")}})}
+
+    monkeypatch.setattr(chat, "completion", interpret)
+    clarification = ask(first).json()
+    assert clarification["proposal"] is None
+    assert clarification["search_context"] == {"date": TEST_DAY, "min_capacity": capacity}
+    history = [{"role": "user", "content": first}, {"role": "assistant", "content": clarification["message"]}]
+    result = ask(followup, history, clarification["search_context"])
+    assert result.status_code == 200, result.text
+    reply = result.json()
+    assert reply["search_context"]["min_capacity"] == capacity
+    assert reply["search_context"]["end"] == "15:30"
+    if capacity == 4:
+        assert reply["proposal"]["resource_id"] == "R-02"
+    else:
+        assert reply["proposal"] is None and "переговорной для 9 человек" in reply["message"]
+    assert guests[0].get("/bookings").json() == []
