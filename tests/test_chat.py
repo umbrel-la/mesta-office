@@ -36,11 +36,12 @@ def model(monkeypatch, resource="A-03", end="15:00"):
     monkeypatch.setattr(chat, "completion", mock_completion)
 
 
-def ask():
+def ask(message=f"Стол {TEST_DAY} с 14 до 15", history=None):
     async def request():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=chat.app),
                                      base_url="http://chat") as client:
-            return await client.post("/api/chat/suggestions", json={"message": "Стол с 14 до 15", "floor_id": 1})
+            return await client.post("/api/chat/suggestions", json={"message": message, "floor_id": 1,
+                                                                    "history": history or []})
     return asyncio.run(request())
 
 
@@ -80,3 +81,29 @@ def test_missing_model_key_gracefully_errors(chat_env, monkeypatch, guests, db):
     monkeypatch.delenv("OPENROUTER_API_KEY")
     assert ask().status_code == 503
     assert guests[0].get("/bookings").json() == []
+
+
+@pytest.mark.parametrize(("message", "missing"), [("Переговорная завтра", "time"),
+                                                 ("Переговорная с 14:00 до 15:00", "date"),
+                                                 ("Найди стол", "both"),
+                                                 ("Стол завтра с 14:00", "time")])
+def test_incomplete_query_does_not_guess_slot(chat_env, monkeypatch, message, missing):
+    async def no_lookup(*args, **kwargs):
+        pytest.fail("An incomplete request should not reach the model")
+
+    monkeypatch.setattr(chat, "completion", no_lookup)
+    result = ask(message)
+    assert result.status_code == 200
+    assert result.json() == {"message": chat.CLARIFY[missing], "proposal": None}
+
+
+def test_followup_supplies_missing_interval(chat_env, monkeypatch, guests, db):
+    first, second = guests
+    assert confirm(second, start="14:00", end="15:00").status_code == 201
+    model(monkeypatch)
+    history = [{"role": "user", "content": f"Стол {TEST_DAY}"},
+               {"role": "assistant", "content": chat.CLARIFY["time"]}]
+    result = ask("С 14:00 до 15:00", history)
+    assert result.status_code == 200
+    assert result.json()["proposal"]["resource_id"] == "A-03"
+    assert first.get("/bookings").json() == []
