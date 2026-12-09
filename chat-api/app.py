@@ -264,6 +264,7 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
     user_messages = [normalize(message.content) for message in history if message.role == "user"] + [normalize(request.message)]
     today = datetime.now(MOSCOW).date()
     mentioned_date = explicit_relative_date(user_messages[-1], today)
+    prior_room_size = previous.min_capacity if isinstance(previous, SearchContext) and previous.kind == "room" else None
     date_hint = ""
     if mentioned_date:
         day, phrase = mentioned_date
@@ -274,6 +275,8 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
     This is an ongoing search. After a suggestion, treat follow-ups as edits to the current request.
     Keep the previous date, interval, floor and resource requirements unless the user changes them.
     A time-only follow-up keeps the previous resource type, party size and zone.
+    When the latest message changes only the date, keep the known resource type and other unchanged requirements.
+    A request containing a date, an interval and a number of people can be complete without the word «переговорная».
     The latest explicit detail wins. Use the user's words for requirements, not previous assistant suggestions.
     Known search details: {previous.model_dump_json() if previous else 'none'}. Reuse them unless the user changes them.
     {date_hint}
@@ -322,10 +325,17 @@ async def suggest(request: ChatRequest, key: str, progress: SuggestionProgress) 
             decision = decision_adapter.validate_json(reply["content"])
             if not isinstance(decision, Clarification):
                 raise SuggestionFailure("proposal_without_lookup")
-            if mentioned_date and decision.missing in {"date", "both"} and not attempt:
-                messages.append({"role": "system", "content": date_hint +
-                    " Recheck the latest wording for the interval and type. Call the lookup if the user supplied them."})
-                continue
+            if not attempt:
+                repair = ""
+                if mentioned_date and decision.missing in {"date", "both"}:
+                    repair = date_hint + " Recheck the latest wording for the interval and type."
+                elif decision.missing == "request" and prior_room_size and prior_room_size > 1:
+                    repair = (f"The previous search selected one meeting room for {prior_room_size} people. "
+                              "If the latest message only changes the date or time, keep the room and party size. "
+                              "Use the date stated in the latest message and check the rest of the supplied details.")
+                if repair:
+                    messages.append({"role": "system", "content": repair + " Call the lookup if the request is complete."})
+                    continue
             context = remember_request(with_explicit_date(decision, mentioned_date, user_messages[-1]), previous, user_messages)
             missing = "time" if mentioned_date and decision.missing in {"date", "both"} else decision.missing
             return ChatReply(message=CLARIFY[missing], search_context=context)

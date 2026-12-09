@@ -366,3 +366,42 @@ def test_today_takes_priority_over_previous_room_date(chat_env, monkeypatch, ask
 def test_relative_date_hint_leaves_negation_and_alternatives_to_model(message):
     today = chat.datetime.now(chat.MOSCOW).date()
     assert chat.explicit_relative_date(message, today) is None
+
+
+def test_changes_date_below_room_offer_without_reasking_type(chat_env, monkeypatch, guests):
+    first = "13 декабря, 21:00–23:00 МСК, на 8 человек"
+    second = "15 декабря, 21:00–23:00 МСК, на 8 человек"
+    second_attempts = 0
+
+    async def interpret(client, messages, *, tools=False, with_tool_history=True):
+        nonlocal second_attempts
+        if tools:
+            latest = next(message["content"] for message in reversed(messages) if message["role"] == "user")
+            if latest == second:
+                second_attempts += 1
+                if second_attempts == 1:
+                    return {"content": json.dumps({"action": "clarify", "missing": "request"})}
+                assert "one meeting room for 8 people" in messages[-1]["content"]
+            day = 15 if latest == second else 13
+            return {"tool_calls": [{"id": "lookup", "type": "function", "function": {
+                "name": "find_availability", "arguments": json.dumps({
+                    "floor_id": 1, "date": f"2099-12-{day}", "start": "21:00", "end": "23:00",
+                    "kind": "room", "date_source": f"{day} декабря", "start_source": "21:00", "end_source": "23:00",
+                    "min_capacity": 8, "capacity_source": "8 человек",
+                }),
+            }}]}
+        found = json.loads(messages[-1]["content"])
+        assert found["kind"] == "room" and [resource["id"] for resource in found["resources"]] == ["R-03"]
+        return {"content": json.dumps({"action": "propose", "resource_id": "R-03",
+                                       **{field: found[field] for field in ("floor_id", "date", "start", "end")}})}
+
+    monkeypatch.setattr(chat, "completion", interpret)
+    initial = ask(first).json()
+    assert initial["proposal"]["date"] == "2099-12-13"
+    history = [{"role": "user", "content": first}, {"role": "assistant", "content": initial["message"]}]
+    response = ask(second, history, initial["search_context"])
+    assert response.status_code == 200, response.text
+    updated = response.json()
+    assert updated["proposal"] == {**initial["proposal"], "date": "2099-12-15"}
+    assert second_attempts == 2
+    assert guests[0].get("/bookings").json() == []
