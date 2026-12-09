@@ -122,6 +122,8 @@ async def completion(client: httpx.AsyncClient, messages: list[dict], *, tools=F
         "response_format": {"type": "json_object"},
         "tools": [tool_spec], "tool_choice": "auto" if tools else "none",
     }
+    if tools:
+        body["parallel_tool_calls"] = False
     response = await client.post(OPENROUTER, json=body)
     response.raise_for_status()
     return response.json()["choices"][0]["message"]

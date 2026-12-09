@@ -45,6 +45,19 @@ def ask(message=f"Стол {TEST_DAY} с 14 до 15", history=None):
     return asyncio.run(request())
 
 
+def test_model_lookup_disallows_parallel_tool_calls():
+    def respond(request):
+        payload = json.loads(request.content)
+        assert payload["parallel_tool_calls"] is False
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    async def request():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            await chat.completion(client, [], tools=True)
+
+    asyncio.run(request())
+
+
 def test_real_mcp_is_read_only_until_confirmation(chat_env, monkeypatch, guests, db):
     first, second = guests
     assert confirm(second, start="14:00", end="15:00").status_code == 201
