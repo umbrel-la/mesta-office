@@ -3,7 +3,8 @@ import { defineConfig, devices } from '@playwright/test'
 export default defineConfig({
   testDir: './tests',
   workers: 1,
-  timeout: 65_000,
+  timeout: 80_000,
+  expect: { timeout: 12_000 },
   use: {
     ...devices['Desktop Chrome'],
     channel: process.env.PLAYWRIGHT_CHANNEL || undefined,

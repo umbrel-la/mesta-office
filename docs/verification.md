@@ -2,7 +2,7 @@
 
 ## Python: HTTP, PostgreSQL и MCP
 
-Финальный локальный прогон 9 декабря 2026 года: **12 passed in 8.27s**. Запускался настоящий PostgreSQL 17.9, отдельная БД `mesta_integration_test`; pytest поднимал Uvicorn на loopback и отправлял реальные HTTP-запросы. Проверены валидность и запись, интервалы `[)`, параллельные брони и повторы, права владельца, освобождение ресурса, сохранение сессии и статусов после перезапуска. В тестах чата ответы модели детерминированно подменялись; MCP и PostgreSQL были настоящими. Проверены отказ при подмене ID/времени, недоступность MCP и отсутствующий ключ модели.
+Локальный прогон 9 декабря 2026 года после применения обеих миграций: **12 passed in 8.19s**. Запускался настоящий PostgreSQL 17.9, отдельная БД `mesta_integration_test`; pytest поднимал Uvicorn на loopback и отправлял реальные HTTP-запросы. Проверены валидность и запись, интервалы `[)`, параллельные брони и повторы, права владельца, освобождение ресурса, сохранение сессии и статусов после перезапуска. В тестах чата ответы модели детерминированно подменялись; MCP и PostgreSQL были настоящими. Проверены отказ при подмене ID/времени, недоступность MCP и отсутствующий ключ модели.
 
 Команды для повторения (из корня, bash; хост и порт поменяйте для своей локальной БД):
 
@@ -33,7 +33,7 @@ E       assert ([201, 201], 2) == ([201, 409], 1)
 ALTER TABLE deskbook.bookings ADD CONSTRAINT booking_no_overlap EXCLUDE USING gist (resource_id WITH =, period WITH &&) WHERE (cancelled_at IS NULL);
 Without constraint: pytest exit=1
 HTTP statuses=[201, 409]; active rows=1
-1 passed in 2.68s
+1 passed in 2.90s
 Restored constraint: pytest exit=0
 ```
 
@@ -53,4 +53,4 @@ npm run test:e2e
 
 ## Vercel Production
 
-Публичная страница, Booking API `/health` и Chat API `/health` вернули HTTP `200`. Аутентифицированный MCP-клиент инициализировал Streamable HTTP и получил `find_availability` с `readOnlyHint=true` и типизированной схемой ответа. Через rewrites проверены `/api/booking/floors` (`503 database_unavailable`, пока не подключён Supabase) и `/api/chat/suggestions` (`503 suggestion_unavailable`, пока не добавлен ключ OpenRouter). Готовая запись и отмена на Production, и подбор реальной моделью остаются непроверенными.
+Публичная страница, Booking API `/health` и Chat API `/health` вернули HTTP `200`. В отдельном проекте Supabase применены обе миграции и загружены два этажа, 22 ресурса и 488 демо-броней; `booking_no_overlap` валидировано. `/api/booking/floors` через фронтенд вернул два этажа и подписанную cookie с флагом `Secure`. Аутентифицированный MCP-клиент получил `find_availability` с `readOnlyHint=true` и типизированным ответом, затем проверил реальную доступность в Supabase: на 10 декабря с 14:00 до 15:00 на 1-м этаже вернулись `R-01` и `R-02`.

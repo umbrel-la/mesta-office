@@ -100,7 +100,9 @@ async def live_availability(query: Lookup) -> Availability:
     url = os.environ["BOOKING_MCP_URL"]
     token = os.getenv("MCP_TOKEN", "")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    async with httpx.AsyncClient(headers=headers, timeout=10) as client:
+    # The Vercel endpoint is stateless; each MCP POST can use a fresh connection.
+    async with httpx.AsyncClient(headers=headers, timeout=10,
+                                 limits=httpx.Limits(max_keepalive_connections=0)) as client:
         async with streamable_http_client(url, http_client=client) as (reader, writer, _):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
